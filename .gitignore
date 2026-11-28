@@ -8,3 +8,7 @@ payload.json
 .env
 .DS_Store
 公网地址二维码.png
+client/.dart_tool/
+client/build/
+client/.flutter-plugins
+client/.flutter-plugins-dependencies

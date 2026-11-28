@@ -43,6 +43,22 @@ python -m venv .venv
 
 项目已带 `.vscode/launch.json`。用 VS Code 打开本文件夹，直接按 `F5` 启动。
 
+## 客户端：默认离线 Mock
+
+仓库里的 [`client/`](client/) 是 Flutter 客户端代码。**默认不需要后端**：
+App 内置三组 Mock 数据，随机生成场景、评分、建议和解释卡片，完全离线可用。
+
+把这三个文件复制进 Flutter 项目：
+
+- `client/lib/main.dart`
+- `client/lib/local_mock.dart`
+- `client/pubspec.yaml`
+
+详细步骤见 [`client/README.md`](client/README.md)。
+
+如果以后要切回真实后端，把 `client/lib/main.dart` 里的
+`kUseLocalMock` 改成 `false` 即可。
+
 ## 接口
 
 ### 新版客户端
@@ -64,7 +80,9 @@ python -m venv .venv
 - `POST /api/analyze`：`multipart/form-data`，字段 `file`、`scene`
 - `POST /api/compare`：`multipart/form-data`，字段 `before`、`after`
 
-旧 App 不需要改代码，只要把服务器地址改成后端地址即可。
+旧 App 联网模式不需要改代码，只要把服务器地址改成后端地址即可。
+当前 `client/` 默认离线，不走这两个接口；把 `kUseLocalMock` 改成
+`false` 后才走。
 
 ### 返回示例
 

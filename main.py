@@ -185,6 +185,7 @@ def build_legacy_result(scene: str = "portrait") -> dict:
     return {
         "session_id": result.request_id,
         "scene": result.scene_type,
+        "scene_label": result.scene_label,
         "score": result.composition_score,
         "issues": [
             {
@@ -233,6 +234,11 @@ def build_legacy_result(scene: str = "portrait") -> dict:
             "horizon_angle": 0.0,
         },
         "summary": result.score_label + "。" + result.composition_tips[0],
+        "explanation": {
+            "title": result.explanation_card.title,
+            "summary": result.explanation_card.summary,
+            "detail_content": result.explanation_card.detail_content,
+        },
         "image_url": "",
         "mode": "mock",
     }

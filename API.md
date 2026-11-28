@@ -58,7 +58,8 @@ Base URL：
 - `file`：图片文件
 - `scene`：`portrait` / `landscape` / `food`，默认 `portrait`
 
-返回旧版字段：`score`、`issues`、`suggestions`、`overlay` 等。
+返回旧版字段：`score`、`scene_label`、`issues`、`suggestions`、
+`overlay`、`explanation` 等。其中 `explanation` 供客户端的解释卡片使用。
 
 ### `POST /api/compare`
 

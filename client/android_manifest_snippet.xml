@@ -1,0 +1,15 @@
+<!--
+放到 android/app/src/main/AndroidManifest.xml
+
+1. 在 <manifest> 下面加网络权限
+2. 在 <application ...> 里加 usesCleartextTraffic
+-->
+
+<uses-permission android:name="android.permission.INTERNET" />
+
+<application
+    android:label="photo_app"
+    android:usesCleartextTraffic="true"
+    android:name="${applicationName}"
+    android:icon="@mipmap/ic_launcher">
+</application>
