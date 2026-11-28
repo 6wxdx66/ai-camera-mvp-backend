@@ -1,7 +1,8 @@
-# AI 拍照相机 MVP 后端
+# AI 拍照相机 MVP（后端 + 离线 Flutter 客户端）
 
-拍照小白的 AI 实时辅助相机后端。当前使用 Mock 推理跑通完整链路，
-不接真实 AI 模型，适合课程 MVP、客户端联调和答辩演示。
+拍照小白的 AI 实时辅助相机 MVP。包含一个 FastAPI Mock 后端，
+以及一个**完全离线、不需要服务器**的 Flutter 客户端。
+当前不接真实 AI 模型，适合课程 MVP、客户端联调和答辩演示。
 
 ## 核心功能
 
@@ -152,6 +153,11 @@ Windows 也可以直接双击 `公网隧道.bat`。隧道会输出一个
 ├── main.py              # 全部后端逻辑（路由 + Mock 数据）
 ├── requirements.txt
 ├── API.md
+├── client/              # 离线 Flutter 客户端（不需要服务器）
+│   ├── lib/main.dart
+│   ├── lib/local_mock.dart
+│   ├── pubspec.yaml
+│   └── README.md
 ├── 公网隧道.bat
 ├── .vscode/
 │   ├── launch.json      # F5 启动
