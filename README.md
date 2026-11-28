@@ -1,0 +1,150 @@
+# AI 拍照相机 MVP 后端
+
+拍照小白的 AI 实时辅助相机后端。当前使用 Mock 推理跑通完整链路，
+不接真实 AI 模型，适合课程 MVP、客户端联调和答辩演示。
+
+## 核心功能
+
+| 功能 | 返回字段 |
+| --- | --- |
+| 场景识别 | `scene_type`、`scene_label` |
+| 构图评分 | `composition_score`（0~100） |
+| 光线建议 | `lighting_tips` |
+| 构图建议 | `composition_tips` |
+| 解释卡片 | `explanation_card`（标题、简述、详细解释） |
+| 主体框 | `main_subject_box`（归一化 x/y/w/h） |
+
+Mock 每次随机返回人像、风景或美食场景，并随机生成 0~100 的评分。
+
+## 快速开始
+
+要求 Python 3.10+。
+
+```bash
+python -m venv .venv
+# Windows:
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# macOS / Linux:
+# source .venv/bin/activate && pip install -r requirements.txt
+
+# Windows:
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 0.0.0.0 --port 8000
+# macOS / Linux:
+# uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+打开：
+
+- 接口文档：<http://127.0.0.1:8000/docs>
+- 随机测试数据：<http://127.0.0.1:8000/api/v1/analyze/demo>
+- 健康检查：<http://127.0.0.1:8000/api/v1/health>
+
+### VS Code
+
+项目已带 `.vscode/launch.json`。用 VS Code 打开本文件夹，直接按 `F5` 启动。
+
+## 接口
+
+### 新版客户端
+
+`POST /api/v1/analyze`
+
+```json
+{
+  "image_base64": "照片的 Base64 字符串，可以为空"
+}
+```
+
+当前 Mock 不读取图片内容，传空字符串也会返回随机结果。
+
+### 旧版 Flutter 兼容接口
+
+为了兼容之前的 `photo_app`，额外提供：
+
+- `POST /api/analyze`：`multipart/form-data`，字段 `file`、`scene`
+- `POST /api/compare`：`multipart/form-data`，字段 `before`、`after`
+
+旧 App 不需要改代码，只要把服务器地址改成后端地址即可。
+
+### 返回示例
+
+```json
+{
+  "request_id": "req_1234567890ab",
+  "scene_type": "portrait",
+  "scene_label": "人像",
+  "recommended_filters": ["portrait_soft_glow", "portrait_warm"],
+  "composition_score": 78,
+  "score_label": "整体不错",
+  "lighting_tips": ["当前逆光：背景比人脸亮，脸容易发黑。请让模特面向窗户或光源。"],
+  "composition_tips": ["人物偏左。请向右移动半步，把眼睛放在右侧三分线交点。"],
+  "explanation_card": {
+    "title": "逆光人像：先保住脸，再保留氛围",
+    "summary": "逆光不是越亮越好，先让脸部有细节，再用轮廓光讲氛围。",
+    "detail_content": "逆光时，背景亮度通常比人脸高很多……"
+  },
+  "main_subject_box": {"x": 0.22, "y": 0.18, "w": 0.36, "h": 0.64},
+  "processing_time_ms": 151,
+  "mock": true
+}
+```
+
+完整字段见 [API.md](API.md)。
+
+## 客户端对接
+
+### Android / Flutter 真机
+
+如果手机和电脑在同一个 Wi-Fi：
+
+```text
+http://电脑局域网IP:8000
+```
+
+例如 `http://192.168.1.23:8000`。注意：
+
+- 不是 `127.0.0.1`，那指向手机自己。
+- Android 9+ 默认禁止明文 HTTP，调试时需要在 `AndroidManifest.xml` 的
+  `<application>` 上加 `android:usesCleartextTraffic="true"`。
+- 需要 `INTERNET` 权限。
+
+### Android 模拟器
+
+Android Studio 模拟器访问电脑本机用：
+
+```text
+http://10.0.2.2:8000
+```
+
+### 跨网络 / 队友不在同一 Wi-Fi
+
+局域网 IP 无法跨网络使用，需要公网隧道：
+
+```bash
+ssh -T -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:8000 nokey@localhost.run
+```
+
+Windows 也可以直接双击 `公网隧道.bat`。隧道会输出一个
+`https://....lhr.life` 地址，把它填进客户端即可。隧道是临时的，重启会换地址。
+
+## 目录
+
+```text
+.
+├── main.py              # 全部后端逻辑（路由 + Mock 数据）
+├── requirements.txt
+├── API.md
+├── 公网隧道.bat
+├── .vscode/
+│   ├── launch.json      # F5 启动
+│   ├── tasks.json       # 启动后端 / 公网隧道
+│   └── settings.json
+└── README.md
+```
+
+## 说明
+
+- 只处理照片，不处理视频。
+- 无账号、无数据库、无鉴权。
+- 当前 Mock 不读取图片像素，评分和场景都是随机生成的。
+- 接真实模型时，只需替换 `build_result()`，保持 `AnalyzeResponse` 字段不变。
