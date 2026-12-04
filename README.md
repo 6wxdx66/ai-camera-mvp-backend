@@ -60,6 +60,23 @@ App 内置三组 Mock 数据，随机生成场景、评分、建议和解释卡�
 如果以后要切回真实后端，把 `client/lib/main.dart` 里的
 `kUseLocalMock` 改成 `false` 即可。
 
+## Android 原生 CameraX 层
+
+`client/android/` 已按执行手册加入 CameraX 原生代码：
+
+- CameraX 预览、快门、JPEG 私有目录原片
+- 点按对焦/测光、曝光、变焦、闪光
+- Flutter MethodChannel / EventChannel
+- 构图评分、光线判断、多人 IoU 跟踪、姿势角度、自动抓拍资格
+- EXIF 转正 + 静态照片色彩矩阵渲染基线
+- JUnit 规则测试
+
+接入步骤、Gradle 依赖、权限和“已实现/待完成”对照表见
+[`client/android/README.md`](client/android/README.md)。
+
+> 这台开发机没有 Flutter/Android SDK，所以仓库没有附带构建好的 APK；
+> 需要 A 的 Flutter 工程执行 `flutter build apk --release`。
+
 ## 接口
 
 ### 新版客户端
@@ -153,9 +170,13 @@ Windows 也可以直接双击 `公网隧道.bat`。隧道会输出一个
 ├── main.py              # 全部后端逻辑（路由 + Mock 数据）
 ├── requirements.txt
 ├── API.md
-├── client/              # 离线 Flutter 客户端（不需要服务器）
+├── client/              # Flutter 客户端 + Android 原生层
 │   ├── lib/main.dart
 │   ├── lib/local_mock.dart
+│   ├── lib/camera/      # CameraX 预览页
+│   ├── lib/native/      # MethodChannel / EventChannel
+│   ├── assets/          # 规则、滤镜、姿势模板、模型目录
+│   ├── android/         # CameraX / 构图 / 光线 / 跟踪 Kotlin
 │   ├── pubspec.yaml
 │   └── README.md
 ├── 公网隧道.bat

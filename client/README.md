@@ -35,6 +35,18 @@ flutter create photo_app
 flutter pub get
 ```
 
+## 二点五、加 Android 原生 CameraX 层
+
+如果要在 App 里使用原生 CameraX 预览和快门，还需要复制：
+
+- `lib/camera/`
+- `lib/native/`
+- `assets/`
+- `android/app/src/main/kotlin/com/guangji/photoguide/`
+
+并按 [`android/README.md`](android/README.md) 配置 Gradle 依赖、Manifest
+权限和 MainActivity。没接原生层时，App 仍可用系统相机/相册完成离线 Mock 流程。
+
 ## 三、改 Android 配置（离线模式可跳过）
 
 **离线 Mock 模式不需要联网，下面两处可以不改。**
@@ -133,9 +145,10 @@ flutter run --dart-define=API_BASE=http://电脑IP:8000
 2. 点“分析”，等两三秒。
 3. 看场景、分数、光线/构图问题和建议。照片上会画三分线和主体框。
 4. 点开下面的“解释卡片”，可以看到为什么这样构图。
-5. 照建议调整，点“调整后”的“拍照/相册”，再拍一张。
-6. 点“分析”，再点“看看前后差别”。
-7. 下面会出现分数变化和改进点。
+5. Android 真机可以点“CameraX 实拍（原生）”打开原生预览并拍照。
+6. 照建议调整，点“调整后”的“拍照/相册”或“CameraX 实拍”，再拍一张。
+7. 点“分析”，再点“看看前后差别”。
+8. 下面会出现分数变化和改进点。
 
 ## 七、切回联网模式（可选）
 

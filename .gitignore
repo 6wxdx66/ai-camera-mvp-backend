@@ -12,3 +12,10 @@ client/.dart_tool/
 client/build/
 client/.flutter-plugins
 client/.flutter-plugins-dependencies
+client/android/.gradle/
+client/android/local.properties
+client/android/key.properties
+client/android/app/*.jks
+client/android/app/*.keystore
+client/android/app/src/main/assets/models/*.tflite
+client/assets/models/*.tflite

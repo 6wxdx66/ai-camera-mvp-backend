@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "stand_relaxed",
+      "name": "自然站姿",
+      "minVisibility": 0.55,
+      "minElbowAngle": 150,
+      "maxElbowAngle": 180,
+      "wristAboveShoulder": false
+    },
+    {
+      "id": "hand_up",
+      "name": "举手",
+      "minVisibility": 0.55,
+      "minElbowAngle": 70,
+      "maxElbowAngle": 150,
+      "wristAboveShoulder": true
+    },
+    {
+      "id": "hand_on_hip",
+      "name": "叉腰",
+      "minVisibility": 0.55,
+      "minElbowAngle": 55,
+      "maxElbowAngle": 110,
+      "wristAboveShoulder": false
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "filters": [
+    {
+      "id": "portrait_soft_glow",
+      "name": "柔光人像",
+      "scene": "portrait",
+      "strength": 0.65,
+      "saturation": 0.95,
+      "contrast": 0.95,
+      "warmth": 0.10,
+      "lut": null
+    },
+    {
+      "id": "portrait_warm",
+      "name": "暖调人像",
+      "scene": "portrait",
+      "strength": 0.55,
+      "saturation": 1.05,
+      "contrast": 1.02,
+      "warmth": 0.35,
+      "lut": null
+    },
+    {
+      "id": "landscape_vivid",
+      "name": "鲜艳风景",
+      "scene": "landscape",
+      "strength": 0.75,
+      "saturation": 1.25,
+      "contrast": 1.10,
+      "warmth": 0.05,
+      "lut": null
+    },
+    {
+      "id": "landscape_clear",
+      "name": "通透风景",
+      "scene": "landscape",
+      "strength": 0.60,
+      "saturation": 1.05,
+      "contrast": 1.15,
+      "warmth": -0.05,
+      "lut": null
+    },
+    {
+      "id": "food_warm",
+      "name": "暖食",
+      "scene": "food",
+      "strength": 0.70,
+      "saturation": 1.12,
+      "contrast": 1.04,
+      "warmth": 0.32,
+      "lut": null
+    },
+    {
+      "id": "food_bright",
+      "name": "明亮美食",
+      "scene": "food",
+      "strength": 0.55,
+      "saturation": 1.02,
+      "contrast": 0.95,
+      "warmth": 0.12,
+      "lut": null
+    },
+    {
+      "id": "pet_fresh",
+      "name": "清新宠物",
+      "scene": "pet",
+      "strength": 0.50,
+      "saturation": 1.05,
+      "contrast": 1.02,
+      "warmth": -0.05,
+      "lut": null
+    },
+    {
+      "id": "pet_warm",
+      "name": "暖调宠物",
+      "scene": "pet",
+      "strength": 0.55,
+      "saturation": 1.08,
+      "contrast": 1.00,
+      "warmth": 0.25,
+      "lut": null
+    }
+  ]
+}

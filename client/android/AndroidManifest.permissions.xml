@@ -1,0 +1,12 @@
+<!--
+合并到 android/app/src/main/AndroidManifest.xml 的 <manifest> 下。
+
+离线 Mock 模式只需要 CAMERA；
+只有把 kUseLocalMock 改成 false、连接 HTTP 后端时，
+才需要 INTERNET 和 android:usesCleartextTraffic="true"。
+-->
+<uses-permission android:name="android.permission.CAMERA" />
+<uses-feature
+    android:name="android.hardware.camera.any"
+    android:required="true" />
+<uses-permission android:name="android.permission.INTERNET" />

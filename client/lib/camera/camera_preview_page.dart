@@ -1,0 +1,200 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import '../native/camera_bridge.dart';
+
+/// Android 原生 CameraX 取景页。
+///
+/// 拍照成功后把应用私有目录里的 JPEG 路径 pop 回首页，
+/// 首页继续复用原来的分析/解释卡片逻辑。
+class CameraPreviewPage extends StatefulWidget {
+  const CameraPreviewPage({super.key});
+
+  @override
+  State<CameraPreviewPage> createState() => _CameraPreviewPageState();
+}
+
+class _CameraPreviewPageState extends State<CameraPreviewPage> {
+  bool _permissionGranted = false;
+  bool _starting = true;
+  bool _capturing = false;
+  bool _started = false;
+  String? _error;
+  Map<String, dynamic> _latest = <String, dynamic>{};
+  StreamSubscription<Map<String, dynamic>>? _eventSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestPermission();
+  }
+
+  Future<void> _requestPermission() async {
+    if (!Platform.isAndroid) {
+      setState(() => _error = 'CameraX 取景只支持 Android。');
+      return;
+    }
+    final status = await Permission.camera.request();
+    if (!mounted) return;
+    if (status.isGranted || status.isLimited) {
+      setState(() => _permissionGranted = true);
+    } else {
+      setState(() => _error = '没有相机权限。请允许相机权限后再试。');
+    }
+  }
+
+  Future<void> _startCamera() async {
+    if (_started) return;
+    _started = true;
+    try {
+      final capabilities = await CameraBridge.start(lens: 'back');
+      if (!mounted) return;
+      setState(() {
+        _starting = false;
+        _latest = capabilities;
+      });
+      _eventSubscription = CameraBridge.events.listen((event) {
+        if (mounted) setState(() => _latest = event);
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _starting = false;
+        _error = '相机启动失败：${error.toString()}';
+      });
+    }
+  }
+
+  Future<void> _capture() async {
+    if (_capturing) return;
+    setState(() => _capturing = true);
+    try {
+      final requestId = 'req_${DateTime.now().millisecondsSinceEpoch}';
+      final result = await CameraBridge.capture(requestId);
+      final path = result['path'] as String?;
+      if (!mounted) return;
+      if (path == null || path.isEmpty) {
+        throw StateError('没有拿到照片路径');
+      }
+      Navigator.of(context).pop(path);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _capturing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('拍照失败：${error.toString()}')),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _eventSubscription?.cancel();
+    if (_started) {
+      CameraBridge.stop();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: const Text('CameraX 实拍'),
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+      ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.no_photography_outlined, color: Colors.white54, size: 42),
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, height: 1.5),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: openAppSettings,
+                child: const Text('打开应用设置'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (!_permissionGranted) {
+      return const Center(
+        child: CircularProgressIndicator(color: Colors.white),
+      );
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        AndroidView(
+          viewType: 'guangji/camera_preview',
+          onPlatformViewCreated: (_) => _startCamera(),
+        ),
+        Positioned(
+          top: 12,
+          left: 12,
+          right: 12,
+          child: _statusBar(),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 32,
+          child: Center(
+            child: FloatingActionButton(
+              onPressed: _starting || _capturing ? null : _capture,
+              backgroundColor: Colors.white,
+              foregroundColor: Colors.black,
+              child: _capturing
+                  ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.camera_alt),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _statusBar() {
+    final brightness = _latest['brightness'];
+    final scene = _latest['scene'];
+    final text = _starting
+        ? '正在启动相机…'
+        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withOpacity(0.55),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: const TextStyle(color: Colors.white, fontSize: 12),
+      ),
+    );
+  }
+}

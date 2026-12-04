@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
+import 'camera/camera_preview_page.dart';
 import 'local_mock.dart';
 
 /// 默认离线 Mock：不需要服务器、不需要网络。
@@ -93,6 +94,29 @@ class _HomePageState extends State<HomePage> {
 
     setState(() {
       final file = File(picked.path);
+      if (after) {
+        _after = file;
+        _afterResult = null;
+        _compare = null;
+      } else {
+        _before = file;
+        _beforeResult = null;
+        _after = null;
+        _afterResult = null;
+        _compare = null;
+      }
+      _error = null;
+    });
+  }
+
+  Future<void> _captureWithCameraX(bool after) async {
+    if (!Platform.isAndroid) return;
+    final path = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const CameraPreviewPage()),
+    );
+    if (path == null || path.isEmpty || !mounted) return;
+    setState(() {
+      final file = File(path);
       if (after) {
         _after = file;
         _afterResult = null;
@@ -321,6 +345,20 @@ class _HomePageState extends State<HomePage> {
                 ),
               ],
             ),
+            if (Platform.isAndroid)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _loading
+                        ? null
+                        : () => _captureWithCameraX(after),
+                    icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                    label: const Text('CameraX 实拍（原生）'),
+                  ),
+                ),
+              ),
             if (result != null) ...[
               const SizedBox(height: 12),
               Text(

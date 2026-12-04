@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "portrait_third_left",
+      "scene": "portrait",
+      "targetX": 0.333,
+      "targetY": 0.333,
+      "label": "人像左三分线",
+      "action": "让人物眼睛落在左上三分线交点"
+    },
+    {
+      "id": "portrait_third_right",
+      "scene": "portrait",
+      "targetX": 0.667,
+      "targetY": 0.333,
+      "label": "人像右三分线",
+      "action": "让人物眼睛落在右上三分线交点"
+    },
+    {
+      "id": "landscape_horizon_low",
+      "scene": "landscape",
+      "targetX": 0.500,
+      "targetY": 0.667,
+      "label": "风景下三分线",
+      "action": "把地平线放到画面下三分之一"
+    },
+    {
+      "id": "food_center",
+      "scene": "food",
+      "targetX": 0.500,
+      "targetY": 0.500,
+      "label": "美食中心",
+      "action": "让主食位于画面中心并留出桌面空间"
+    }
+  ]
+}
