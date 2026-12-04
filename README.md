@@ -74,6 +74,12 @@ App 内置三组 Mock 数据，随机生成场景、评分、建议和解释卡�
 接入步骤、Gradle 依赖、权限和“已实现/待完成”对照表见
 [`client/android/README.md`](client/android/README.md)。
 
+给 A 的完整对接清单见 [`client/HANDOFF_A.md`](client/HANDOFF_A.md)：
+包含责任边界、MethodChannel 契约、Manifest/Gradle 配置、真机验收清单和回传格式。
+
+Word 版（可直接发给 A）：
+[`docs/光迹_Android_B与A对接清单.docx`](docs/光迹_Android_B与A对接清单.docx)。
+
 > 这台开发机没有 Flutter/Android SDK，所以仓库没有附带构建好的 APK；
 > 需要 A 的 Flutter 工程执行 `flutter build apk --release`。
 
@@ -179,6 +185,8 @@ Windows 也可以直接双击 `公网隧道.bat`。隧道会输出一个
 │   ├── android/         # CameraX / 构图 / 光线 / 跟踪 Kotlin
 │   ├── pubspec.yaml
 │   └── README.md
+├── docs/
+│   └── 光迹_Android_B与A对接清单.docx
 ├── 公网隧道.bat
 ├── .vscode/
 │   ├── launch.json      # F5 启动
