@@ -4,7 +4,7 @@
 > 日期：2026-12-08  
 > 仓库：<https://github.com/6wxdx66/ai-camera-mvp-backend>  
 > 代码提交：`ad2410e`  
-> 文档版本：v2.0  
+> 真机测试：B 的手机（荣耀 X50i+ / Android 14）  
 > 基线提交：`484d955`  
 > 适用平台：Android 真机 / Flutter
 
@@ -18,8 +18,8 @@ A 现在要做的不是重写，而是：
 
 1. 把 `client/android` 里的 Kotlin 原生层合入自己的 Flutter Android 工程；
 2. 补 Manifest、Gradle 依赖和 MainActivity；
-3. 在 Android 真机上跑通“打开预览 → 拍照 → 返回 JPEG 路径”；
-4. 把真机结果和错误日志回传给 B。
+3. 构建可安装 APK 并交给 B；
+4. 提供构建信息；真机测试和 12 组数据由 B 用自己的手机完成。
 
 > 当前仓库的 `client/` 仍是手册基线里的 drop-in 结构，不是带 Gradle wrapper 的完整 Android 工程。A 的 Flutter 工程负责提供 Android 宿主。
 
@@ -69,13 +69,14 @@ client/
 
 | 事项 | B 负责 | A 负责 |
 | --- | --- | --- |
-| CameraX 预览、拍照、原片路径 | 是 | 合入工程并真机验证 |
+| CameraX 预览、拍照、原片路径 | 是 | 合入工程并保证构建 |
 | 对焦/曝光/变焦/闪光原生控制 | 是 | 接 UI 控件 |
 | 构图评分、光线、姿势、跟踪规则 | 是 | 展示层消费事件 |
 | Flutter MethodChannel/EventChannel | 是 | 确认参数与回调 |
 | Flutter 页面/导航/权限 UX | 提供参考页 | 最终 UI 与状态机 |
 | Android 宿主、包名、Gradle | 提供原生源码和依赖说明 | 维护实际工程 |
-| 真机安装、APK 签名、设备矩阵 | 提供代码 | 打包和签收 |
+| APK 构建 / 签名 | 提供代码 | 打包、签名 |
+| **真机测试 / 12 组校准 / 设备矩阵** | **是，使用 B 的手机，由 B 操作和记录** | 提供可安装 APK 和构建说明 |
 | 模型许可与二进制 | 接口 | 提供模型与许可 |
 
 ---
@@ -223,14 +224,16 @@ flutter:
 
 A 的工程需要同步这些依赖和 assets。
 
-### 3.8 运行
+### 3.8 构建 APK
 
 ```powershell
 flutter doctor -v
-adb devices -l
 flutter pub get
-flutter run
+flutter build apk --debug
+# 或 release
 ```
+
+把 APK 和构建信息发给 B。**真机由 B 用自己的手机安装、操作、记录 12 组数据**，A 不需要自备测试机。
 
 App 首页的“调整前/调整后”卡片里会出现：
 
@@ -395,7 +398,7 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 `previewMirrored`；capture 会返回 EXIF、JPEG 原始/转正尺寸、
 `jpegToViewMatrix`。重复 requestId 也返回完整 metadata。
 
-当前仍待真机：cropRect 是否与 ImageCapture 输出一致、前摄是否只镜像一次、
+当前仍待 B 真机：cropRect 是否与 ImageCapture 输出一致、前摄是否只镜像一次、
 `isFocusSuccessful` 和 12 组误差。不能把 UI 切了 1:1 当成已校准。
 
 ## 5. 12 周手册完成度
@@ -417,12 +420,14 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 
 ---
 
-## 6. 真机验收清单
+## 6. B 的真机验收清单（B 的手机）
+
+> 本节由 B 执行，使用 B 的手机（荣耀 X50i+ / Android 14）。A 只提供可安装 APK 和构建信息，不需要自备测试机。
 
 ### 第 1 周
 
-- [ ] `flutter doctor -v` 无红叉
-- [ ] `adb devices -l` 能看到真机
+- [ ] A 提供的 APK 能在 B 的手机安装
+- [ ] 安装后能启动，不闪退
 - [ ] 允许相机权限后能看到预览
 - [ ] 按快门后返回非空 JPEG 路径
 - [ ] JPEG 方向可辨、不是 0 字节
@@ -472,22 +477,17 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 
 ---
 
-## 7. A 需要回传给 B 的信息
+## 7. A 提供构建信息，B 回填真机数据
 
-请按下面格式发：
+### 7.1 A 提供
 
 ```text
 包名：
-Flutter 版本：
-Dart 版本：
-Android Gradle Plugin：
-Kotlin 版本：
+Flutter / Dart / AGP / Kotlin 版本：
 compileSdk / minSdk / targetSdk：
-测试机型 / Android API：
-flutter doctor -v 结果：
-adb devices -l 结果：
-首拍是否成功：
-JPEG 路径：
+APK 路径 / 构建命令：
+构建是否成功：
+flutter doctor -v：
 错误日志（最后 30 行）：
 ```
 
@@ -497,6 +497,16 @@ JPEG 路径：
 - `android/build.gradle`
 - `android/settings.gradle`
 - 完整错误栈
+
+### 7.2 B 回填
+
+```text
+测试机型 / Android API：
+12 组表：client/android/W02_3_CALIBRATION.md
+原片和截图：
+首拍是否成功：
+JPEG 路径：
+```
 
 ---
 
@@ -524,17 +534,18 @@ client/android/README.md
 W02.3 表：
 client/android/W02_3_CALIBRATION.md
 
-请先做第 1 周验收：
+请先做接入和构建：
 1. 把原生包合入你的 Flutter 工程
 2. 合并 CAMERA 权限
 3. 加 CameraX/ExifInterface 依赖
 4. 合入 MainActivity 的 configureFlutterEngine
-5. flutter pub get && flutter run
-6. 打开“CameraX 实拍（原生）”，拍一张，返回 JPEG 路径
-7. 三画幅 × 前后摄 × 横竖屏，回填 12 组表
+5. flutter pub get && flutter build apk --debug
+6. 把 APK 和构建信息发我
 
-把包名、Flutter/AGP/Kotlin 版本、机型/API、flutter doctor -v、
-adb devices -l、12 组表、原片和截图发我。报错就发最后 30 行日志。
+真机测试由我用自己的手机完成，不需要你准备测试机。
+你只需要保证 APK 能安装，并提供：
+包名、Flutter/AGP/Kotlin 版本、compileSdk、APK 路径、构建日志。
+12 组表、原片和截图由我回填。报错就发最后 30 行日志。
 ```
 
 ---

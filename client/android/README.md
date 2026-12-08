@@ -97,9 +97,9 @@ flutter run
 
 `lib/native/camera_bridge.dart`：
 
-- `start(lens, targetRotation)` → sessionId、能力表
-- `capture(requestId)` → 原片路径、宽高
-- `setControls(zoom, exposure, flash, focusX, focusY)`
+- `start(lens, targetRotation, aspectRatio)` → sessionId、viewSizePx、contentRect、cropRect
+- `capture(requestId)` → 路径、EXIF、JPEG 原始/转正尺寸、矩阵
+- `setControls(zoom, exposure, flash, focusX, focusY)` → isFocusSuccessful
 - `setFilter(recipe)`
 - `renderPhoto(inputPath, recipe)` → 成片路径
 - `events` → 帧亮度/时间戳
@@ -130,8 +130,9 @@ flutter run
 
 - [W02_3_CALIBRATION.md](W02_3_CALIBRATION.md)
 
-当前仍不能声称 4:3/1:1/16:9 已通过真机校准；需要 A 用 ruler.svg 回填
-前后摄 × 三画幅 × 横竖屏共 12 组，并附原片与截图。
+当前仍不能声称 4:3/1:1/16:9 已通过真机校准；需要 B 用自己的手机（荣耀 X50i+ /
+Android 14）和 ruler.svg 回填前后摄 × 三画幅 × 横竖屏共 12 组，并附原片与截图。
+A 只负责提供可安装 APK 和构建信息，不需要自备测试机。
 
 ## 标尺校准（ruler.svg）
 
