@@ -68,6 +68,7 @@ App 内置三组 Mock 数据，随机生成场景、评分、建议和解释卡�
 - 点按对焦/测光、曝光、变焦、闪光
 - Flutter MethodChannel / EventChannel
 - 构图评分、光线判断、多人 IoU 跟踪、姿势角度、自动抓拍资格
+- ruler.svg 透明标尺 + CoordinateMapper 裁切/旋转/镜像映射
 - EXIF 转正 + 静态照片色彩矩阵渲染基线
 - JUnit 规则测试
 

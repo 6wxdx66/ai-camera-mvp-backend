@@ -25,6 +25,7 @@ android/app/src/main/kotlin/com/guangji/photoguide/
 │   └── PhotoRenderer.kt       EXIF 转正 + 色彩矩阵基线
 ├── vision/
 │   ├── CompositionScorer.kt   构图评分公式
+│   ├── CoordinateMapper.kt    预览/裁切/旋转/镜像 -> 标准坐标
 │   ├── LightingJudge.kt       逆光/侧光/顶光
 │   ├── SubjectTracker.kt      多人 IoU 跟踪
 │   ├── PoseEvaluator.kt       肩肘腕角度
@@ -110,7 +111,7 @@ flutter run
 | 周 | 内容 | 状态 |
 | --- | --- | --- |
 | 1 | CameraX 预览、ImageCapture、私有目录 JPEG、错误码 | 基线完成 |
-| 2 | 对焦/测光、曝光、变焦、闪光、前后摄选择 | 基线完成；横竖屏坐标映射待接 |
+| 2 | 对焦/测光、曝光、变焦、闪光、前后摄选择 | 基线完成；CoordinateMapper 完成，待真机标定 |
 | 3 | EXIF 转正、静态照片渲染 | 基线完成；GPU LUT/颗粒/边框待接 |
 | 4 | 四类场景模型 | 接口完成，TFLite 模型未包含 |
 | 5 | 构图评分 | 已实现公式与单元测试 |
@@ -121,6 +122,20 @@ flutter run
 | 10 | 性能测量 | 待真机 |
 | 11 | 误判回归 | 待真机样本 |
 | 12 | release 签名与 APK | 待 A 的 keystore 和 Flutter 环境 |
+
+## 标尺校准（ruler.svg）
+
+标尺在 `client/assets/ruler.svg`，CameraX 预览页右上角的网格按钮可以打开
+透明标尺。坐标是 0~1 归一化：
+
+- A 点：`(0.2, 0.3)`
+- B 点：`(0.8, 0.7)`
+- 四角：TL / TR / BL / BR
+- 中心十字：0.5
+
+在预览页点 A/B 位置，状态栏会显示归一化坐标；与标尺文字一致才算通过。
+原生坐标映射在 `vision/CoordinateMapper.kt`，已有 JUnit 用例覆盖
+A/B、180° 旋转、镜像和裁切。
 
 ## 构建 APK
 

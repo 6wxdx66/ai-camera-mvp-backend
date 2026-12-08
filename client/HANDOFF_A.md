@@ -348,6 +348,25 @@ EventChannel 当前每 500ms 发送：
 
 ---
 
+### 4.7 标尺校准（ruler.svg）
+
+B 已把 `ruler.svg` 落到：
+
+- `client/assets/ruler.svg`
+- `client/lib/camera/ruler_overlay.dart`
+- `CoordinateMapper.kt` + JUnit 测试
+
+CameraX 预览页右上角有“打开标尺”按钮。打开后叠加透明标尺：
+
+- A 点：`(0.2, 0.3)`
+- B 点：`(0.8, 0.7)`
+- 四角：TL / TR / BL / BR
+- 中心十字：0.5
+
+在预览页点 A/B 位置，状态栏会显示归一化坐标。与标尺文字一致才算坐标通过。
+如果前摄镜像、横竖屏旋转或裁切后 A/B 不一致，先修 `CoordinateMapper`
+和相机帧的 `cropRect/rotationDegrees`，不要直接调构图阈值。
+
 ## 5. 12 周手册完成度
 
 | 周 | 内容 | 当前状态 |
@@ -482,5 +501,8 @@ adb devices -l 和首拍结果发我。报错就发最后 30 行日志。
 - [CameraBridge.kt](android/app/src/main/kotlin/com/guangji/photoguide/camera/CameraBridge.kt)
 - [CameraController.kt](android/app/src/main/kotlin/com/guangji/photoguide/camera/CameraController.kt)
 - [CompositionScorer.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/CompositionScorer.kt)
+- [CoordinateMapper.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/CoordinateMapper.kt)
+- [ruler.svg](assets/ruler.svg)
+- [RulerPainter](lib/camera/ruler_overlay.dart)
 - [Flutter CameraBridge](lib/native/camera_bridge.dart)
 - [CameraPreviewPage](lib/camera/camera_preview_page.dart)

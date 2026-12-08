@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
+import 'ruler_overlay.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
@@ -22,7 +23,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
   bool _starting = true;
   bool _capturing = false;
   bool _started = false;
+  bool _showRuler = false;
   String? _error;
+  Offset? _tapNormalized;
   Map<String, dynamic> _latest = <String, dynamic>{};
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
 
@@ -106,6 +109,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
         title: const Text('CameraX 实拍'),
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            tooltip: _showRuler ? '关闭标尺' : '打开标尺',
+            icon: Icon(_showRuler ? Icons.grid_on : Icons.grid_off),
+            onPressed: () => setState(() => _showRuler = !_showRuler),
+          ),
+        ],
       ),
       body: _buildBody(),
     );
@@ -149,6 +159,30 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
           viewType: 'guangji/camera_preview',
           onPlatformViewCreated: (_) => _startCamera(),
         ),
+        Positioned.fill(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTapDown: (details) {
+                  final x = (details.localPosition.dx / constraints.maxWidth)
+                      .clamp(0.0, 1.0);
+                  final y = (details.localPosition.dy / constraints.maxHeight)
+                      .clamp(0.0, 1.0);
+                  setState(() => _tapNormalized = Offset(x, y));
+                  CameraBridge.setControls(focusX: x, focusY: y);
+                },
+                child: CustomPaint(
+                  painter: RulerPainter(
+                    visible: _showRuler,
+                    tapNormalized: _tapNormalized,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              );
+            },
+          ),
+        ),
         Positioned(
           top: 12,
           left: 12,
@@ -181,9 +215,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
   Widget _statusBar() {
     final brightness = _latest['brightness'];
     final scene = _latest['scene'];
+    final tap = _tapNormalized;
+    final tapText = tap == null
+        ? ''
+        : ' · 点 (${tap.dx.toStringAsFixed(2)}, ${tap.dy.toStringAsFixed(2)})';
     final text = _starting
         ? '正在启动相机…'
-        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}';
+        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}$tapText';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
