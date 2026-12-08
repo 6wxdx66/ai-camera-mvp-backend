@@ -47,9 +47,13 @@ flutter pub get
 并按 [`android/README.md`](android/README.md) 配置 Gradle 依赖、Manifest
 权限和 MainActivity。没接原生层时，App 仍可用系统相机/相册完成离线 Mock 流程。
 
-CameraX 预览页右上角的网格按钮会打开 `assets/ruler.svg` 对应的透明标尺。
-点按画面会显示归一化坐标；A 点应为 `(0.2, 0.3)`，B 点应为
-`(0.8, 0.7)`。标尺用于检查四角方向、镜像、旋转和裁切。
+CameraX 预览页底部有 4:3 / 1:1 / 16:9 三个画幅切换按钮，切换会停止旧会话、
+清空选点框并用新的 ViewPort 重绑。右上角网格按钮会打开 `assets/ruler.svg`
+对应的透明标尺。点按画面会显示归一化坐标；A 点应为 `(0.2, 0.3)`，
+B 点应为 `(0.8, 0.7)`。标尺用于检查四角方向、镜像、旋转和裁切。
+
+W02.3 的 12 组真机记录表在
+[`android/W02_3_CALIBRATION.md`](android/W02_3_CALIBRATION.md)。
 
 ## 三、改 Android 配置（离线模式可跳过）
 

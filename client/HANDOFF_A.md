@@ -367,6 +367,19 @@ CameraX 预览页右上角有“打开标尺”按钮。打开后叠加透明标
 如果前摄镜像、横竖屏旋转或裁切后 A/B 不一致，先修 `CoordinateMapper`
 和相机帧的 `cropRect/rotationDegrees`，不要直接调构图阈值。
 
+### 4.8 W02.3 三画幅
+
+已补 4:3 / 1:1 / 16:9，共享 ViewPort，start/capture metadata 和 12 组表：
+
+- [W02_3_CALIBRATION.md](android/W02_3_CALIBRATION.md)
+
+start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
+`previewMirrored`；capture 会返回 EXIF、JPEG 原始/转正尺寸、
+`jpegToViewMatrix`。重复 requestId 也返回完整 metadata。
+
+当前仍待真机：cropRect 是否与 ImageCapture 输出一致、前摄是否只镜像一次、
+`isFocusSuccessful` 和 12 组误差。不能把 UI 切了 1:1 当成已校准。
+
 ## 5. 12 周手册完成度
 
 | 周 | 内容 | 当前状态 |

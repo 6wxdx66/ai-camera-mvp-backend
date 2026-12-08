@@ -2,7 +2,7 @@ package com.guangji.photoguide.camera
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.util.Size
+import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -10,22 +10,28 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
+import android.util.Rational
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
 
 /**
  * CameraX 会话。一个实例只允许一个 live 会话。
  *
- * 第一版覆盖手册第 1、2 周的基线：预览、拍照、对焦、曝光、变焦、闪光、
- * 最新帧分析。场景模型、GPU 滤镜和自动抓拍在后续周接入。
+ * 支持 4:3 / 1:1 / 16:9，并通过共享 ViewPort 让 Preview、ImageCapture、
+ * ImageAnalysis 使用同一套裁切与旋转。capture 返回 JPEG、EXIF、预览坐标和
+ * JPEG -> 预览的变换矩阵，供 W02.3 的 12 组真机校准使用。
  */
 class CameraController(
     private val context: Context,
@@ -35,7 +41,7 @@ class CameraController(
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val captureStore = CaptureStore(context)
     private val captureInFlight = AtomicBoolean(false)
-    private val completedCaptures = mutableMapOf<String, String>()
+    private val completedCaptures = mutableMapOf<String, Map<String, Any>>()
 
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
@@ -44,6 +50,8 @@ class CameraController(
     private var analysisExecutor: ExecutorService? = null
     private var previewView: PreviewView? = null
     private var sessionId: String? = null
+    private var currentConfig = CameraStartConfig()
+    private var resolvedRotation: Int = Surface.ROTATION_0
 
     fun attachPreview(view: PreviewView?) {
         previewView = view
@@ -63,6 +71,7 @@ class CameraController(
             return
         }
 
+        val rotation = resolveRotation(config, view)
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener(
             {
@@ -83,34 +92,40 @@ class CameraController(
                     }
                     val capture = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .setTargetRotation(config.targetRotation)
+                        .setTargetRotation(rotation)
                         .build()
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setTargetResolution(
-                            Size(
-                                config.analysisWidth.coerceAtLeast(320),
-                                config.analysisHeight.coerceAtLeast(240),
-                            ),
-                        )
+                        .setTargetRotation(rotation)
                         .build()
 
                     val executor = Executors.newSingleThreadExecutor()
                     analysisExecutor = executor
                     analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
 
+                    val viewPort = ViewPort.Builder(
+                        aspectRatioRational(config.aspectRatio),
+                        rotation,
+                    ).build()
+                    val useCaseGroup = UseCaseGroup.Builder()
+                        .addUseCase(preview)
+                        .addUseCase(capture)
+                        .addUseCase(analysis)
+                        .setViewPort(viewPort)
+                        .build()
+
                     cameraProvider.unbindAll()
                     camera = cameraProvider.bindToLifecycle(
                         lifecycleOwner,
                         selector,
-                        preview,
-                        capture,
-                        analysis,
+                        useCaseGroup,
                     )
                     imageCapture = capture
                     imageAnalysis = analysis
+                    currentConfig = config
+                    resolvedRotation = rotation
                     sessionId = UUID.randomUUID().toString()
-                    callback(Result.success(capabilities(camera!!, capture)))
+                    callback(Result.success(capabilities(camera!!, capture, config)))
                 } catch (exception: Exception) {
                     stopInternal()
                     callback(Result.failure(exception))
@@ -137,13 +152,11 @@ class CameraController(
             callback(Result.failure(IllegalArgumentException("EMPTY_REQUEST_ID")))
             return
         }
-        completedCaptures[requestId]?.let { path ->
+        completedCaptures[requestId]?.let { payload ->
             callback(
                 Result.success(
-                    mapOf(
+                    payload + mapOf(
                         "requestId" to requestId,
-                        "sessionId" to activeSession,
-                        "path" to path,
                         "reused" to true,
                     ),
                 ),
@@ -175,17 +188,13 @@ class CameraController(
                         return
                     }
                     val finalFile = captureStore.commit(temp, requestId)
-                    val size = readSize(finalFile)
-                    completedCaptures[requestId] = finalFile.absolutePath
+                    val payload = captureMetadata(finalFile, activeSession)
+                    completedCaptures[requestId] = payload
                     captureInFlight.set(false)
                     callback(
                         Result.success(
-                            mapOf(
+                            payload + mapOf(
                                 "requestId" to requestId,
-                                "sessionId" to activeSession,
-                                "path" to finalFile.absolutePath,
-                                "width" to size.first,
-                                "height" to size.second,
                                 "reused" to false,
                             ),
                         ),
@@ -203,7 +212,7 @@ class CameraController(
 
     fun setControls(
         args: Map<*, *>,
-        callback: (Result<Unit>) -> Unit,
+        callback: (Result<Map<String, Any?>>) -> Unit,
     ) {
         val activeCamera = camera
         if (activeCamera == null) {
@@ -252,12 +261,26 @@ class CameraController(
                     point,
                     FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
                 ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
-                control.startFocusAndMetering(action).addListener(
-                    { callback(Result.success(Unit)) },
+                val focusFuture = control.startFocusAndMetering(action)
+                focusFuture.addListener(
+                    {
+                        try {
+                            val focusResult = focusFuture.get()
+                            callback(
+                                Result.success(
+                                    mapOf(
+                                        "isFocusSuccessful" to focusResult.isFocusSuccessful,
+                                    ),
+                                ),
+                            )
+                        } catch (exception: Exception) {
+                            callback(Result.failure(exception))
+                        }
+                    },
                     mainExecutor,
                 )
             } else {
-                callback(Result.success(Unit))
+                callback(Result.success(mapOf("isFocusSuccessful" to null)))
             }
         } catch (exception: Exception) {
             callback(Result.failure(exception))
@@ -285,22 +308,87 @@ class CameraController(
     private fun capabilities(
         camera: Camera,
         capture: ImageCapture,
+        config: CameraStartConfig,
     ): CameraCapabilities {
         val info = camera.cameraInfo
         val zoomState = info.zoomState.value
         val exposureRange = info.exposureState.exposureCompensationRange
         val captureSize = capture.resolutionInfo?.resolution
+        val view = previewView
+        val viewWidth = view?.width ?: 0
+        val viewHeight = view?.height ?: 0
         return CameraCapabilities(
             sessionId = sessionId ?: "",
+            aspectRatio = config.aspectRatio,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            contentRect = RectData(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat()),
+            cropRect = RectData(0f, 0f, 1f, 1f),
+            sourceWidth = captureSize?.width ?: 0,
+            sourceHeight = captureSize?.height ?: 0,
+            rotationDegrees = rotationDegrees(resolvedRotation),
+            previewMirrored = config.lens == "front",
+            jpegMirrored = false,
             hasFlash = info.hasFlashUnit(),
             minZoom = zoomState?.minZoomRatio ?: 1f,
             maxZoom = zoomState?.maxZoomRatio ?: 1f,
             exposureMin = exposureRange.lower,
             exposureMax = exposureRange.upper,
-            previewWidth = previewView?.width ?: 0,
-            previewHeight = previewView?.height ?: 0,
+            previewWidth = viewWidth,
+            previewHeight = viewHeight,
             captureWidth = captureSize?.width ?: 0,
             captureHeight = captureSize?.height ?: 0,
+        )
+    }
+
+    private fun captureMetadata(
+        file: File,
+        activeSession: String,
+    ): Map<String, Any> {
+        val raw = readSize(file)
+        val exifOrientation = readExifOrientation(file)
+        val oriented = if (exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+            exifOrientation == ExifInterface.ORIENTATION_ROTATE_270
+        ) {
+            raw.second to raw.first
+        } else {
+            raw
+        }
+        val view = previewView
+        val viewWidth = view?.width ?: 0
+        val viewHeight = view?.height ?: 0
+        val content = RectData(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
+        val transform = jpegToViewMatrix(
+            jpegWidth = oriented.first,
+            jpegHeight = oriented.second,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+        )
+        val inverse = invertMatrix(transform)
+        val captureSize = imageCapture?.resolutionInfo?.resolution
+
+        return mapOf(
+            "sessionId" to activeSession,
+            "aspectRatio" to currentConfig.aspectRatio,
+            "path" to file.absolutePath,
+            "width" to oriented.first,
+            "height" to oriented.second,
+            "jpegWidth" to raw.first,
+            "jpegHeight" to raw.second,
+            "jpegOrientedWidth" to oriented.first,
+            "jpegOrientedHeight" to oriented.second,
+            "exifOrientation" to exifOrientation,
+            "rotationDegrees" to rotationDegrees(resolvedRotation),
+            "previewMirrored" to (currentConfig.lens == "front"),
+            "jpegMirrored" to false,
+            "viewSizePx" to mapOf("width" to viewWidth, "height" to viewHeight),
+            "contentRect" to content.toMap(),
+            "cropRect" to RectData(0f, 0f, 1f, 1f).toMap(),
+            "cropSpace" to "normalized_capture",
+            "sourceWidth" to (captureSize?.width ?: raw.first),
+            "sourceHeight" to (captureSize?.height ?: raw.second),
+            "jpegToViewMatrix" to transform,
+            "viewToJpegMatrix" to inverse,
         )
     }
 
@@ -308,5 +396,64 @@ class CameraController(
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, options)
         return options.outWidth to options.outHeight
+    }
+
+    private fun readExifOrientation(file: File): Int =
+        ExifInterface(file.absolutePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+
+    private fun resolveRotation(
+        config: CameraStartConfig,
+        view: PreviewView,
+    ): Int {
+        if (config.targetRotation >= 0) return config.targetRotation
+        return view.display?.rotation ?: Surface.ROTATION_0
+    }
+
+    private fun aspectRatioRational(value: String): Rational = when (value) {
+        "1:1" -> Rational(1, 1)
+        "16:9" -> Rational(16, 9)
+        else -> Rational(4, 3)
+    }
+
+    private fun rotationDegrees(rotation: Int): Int = when (rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    private fun jpegToViewMatrix(
+        jpegWidth: Int,
+        jpegHeight: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+    ): List<Float> {
+        if (jpegWidth <= 0 || jpegHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
+            return listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        }
+        val scale = max(
+            viewWidth.toFloat() / jpegWidth,
+            viewHeight.toFloat() / jpegHeight,
+        )
+        val tx = (viewWidth - jpegWidth * scale) / 2f
+        val ty = (viewHeight - jpegHeight * scale) / 2f
+        return listOf(scale, 0f, tx, 0f, scale, ty, 0f, 0f, 1f)
+    }
+
+    private fun invertMatrix(matrix: List<Float>): List<Float> {
+        if (matrix.size != 9) return listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        val scale = matrix[0]
+        if (scale == 0f) return listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        val tx = matrix[2]
+        val ty = matrix[5]
+        val inverse = 1f / scale
+        return listOf(
+            inverse, 0f, -tx * inverse,
+            0f, inverse, -ty * inverse,
+            0f, 0f, 1f,
+        )
     }
 }

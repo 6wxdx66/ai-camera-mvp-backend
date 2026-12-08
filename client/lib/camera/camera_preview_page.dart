@@ -9,8 +9,8 @@ import 'ruler_overlay.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
-/// 拍照成功后把应用私有目录里的 JPEG 路径 pop 回首页，
-/// 首页继续复用原来的分析/解释卡片逻辑。
+/// 支持 4:3 / 1:1 / 16:9，预览容器与原生 ViewPort 同步调整。
+/// 拍照成功后把应用私有目录里的 JPEG 路径 pop 回首页。
 class CameraPreviewPage extends StatefulWidget {
   const CameraPreviewPage({super.key});
 
@@ -19,13 +19,19 @@ class CameraPreviewPage extends StatefulWidget {
 }
 
 class _CameraPreviewPageState extends State<CameraPreviewPage> {
+  static const _ratios = <String>['4:3', '1:1', '16:9'];
+
   bool _permissionGranted = false;
   bool _starting = true;
   bool _capturing = false;
   bool _started = false;
+  bool _restarting = false;
   bool _showRuler = false;
+  bool? _focusSuccessful;
+  String _aspectRatio = '4:3';
   String? _error;
   Offset? _tapNormalized;
+  Orientation? _lastOrientation;
   Map<String, dynamic> _latest = <String, dynamic>{};
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
 
@@ -33,6 +39,21 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
   void initState() {
     super.initState();
     _requestPermission();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final orientation = MediaQuery.of(context).orientation;
+    if (_lastOrientation != null &&
+        _lastOrientation != orientation &&
+        _started) {
+      _tapNormalized = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _restartCamera();
+      });
+    }
+    _lastOrientation = orientation;
   }
 
   Future<void> _requestPermission() async {
@@ -52,8 +73,12 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
   Future<void> _startCamera() async {
     if (_started) return;
     _started = true;
+    _eventSubscription?.cancel();
     try {
-      final capabilities = await CameraBridge.start(lens: 'back');
+      final capabilities = await CameraBridge.start(
+        lens: 'back',
+        aspectRatio: _aspectRatio,
+      );
       if (!mounted) return;
       setState(() {
         _starting = false;
@@ -63,11 +88,54 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
         if (mounted) setState(() => _latest = event);
       });
     } catch (error) {
+      _started = false;
       if (!mounted) return;
       setState(() {
         _starting = false;
         _error = '相机启动失败：${error.toString()}';
       });
+    }
+  }
+
+  Future<void> _restartCamera() async {
+    if (_restarting) return;
+    _restarting = true;
+    setState(() {
+      _starting = true;
+      _tapNormalized = null;
+      _focusSuccessful = null;
+    });
+    _eventSubscription?.cancel();
+    _eventSubscription = null;
+    try {
+      if (_started) {
+        await CameraBridge.stop();
+      }
+      _started = false;
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) await _startCamera();
+    } catch (error) {
+      _started = false;
+      if (mounted) {
+        setState(() {
+          _starting = false;
+          _error = '切换画幅失败：${error.toString()}';
+        });
+      }
+    } finally {
+      _restarting = false;
+    }
+  }
+
+  Future<void> _selectAspect(String ratio) async {
+    if (ratio == _aspectRatio) return;
+    setState(() {
+      _aspectRatio = ratio;
+      _tapNormalized = null;
+      _focusSuccessful = null;
+    });
+    if (_started) {
+      await _restartCamera();
     }
   }
 
@@ -77,6 +145,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     try {
       final requestId = 'req_${DateTime.now().millisecondsSinceEpoch}';
       final result = await CameraBridge.capture(requestId);
+      debugPrint('CameraX capture metadata: $result');
       final path = result['path'] as String?;
       if (!mounted) return;
       if (path == null || path.isEmpty) {
@@ -129,7 +198,11 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.no_photography_outlined, color: Colors.white54, size: 42),
+              const Icon(
+                Icons.no_photography_outlined,
+                color: Colors.white54,
+                size: 42,
+              ),
               const SizedBox(height: 12),
               Text(
                 _error!,
@@ -152,25 +225,61 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
       );
     }
 
+    return Column(
+      children: [
+        Expanded(
+          child: Center(
+            child: AspectRatio(
+              aspectRatio: _displayRatio(),
+              child: _previewStack(),
+            ),
+          ),
+        ),
+        _aspectSelector(),
+      ],
+    );
+  }
+
+  Widget _previewStack() {
     return Stack(
       fit: StackFit.expand,
       children: [
         AndroidView(
           viewType: 'guangji/camera_preview',
-          onPlatformViewCreated: (_) => _startCamera(),
+          onPlatformViewCreated: (_) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) _startCamera();
+            });
+          },
         ),
         Positioned.fill(
           child: LayoutBuilder(
             builder: (context, constraints) {
               return GestureDetector(
                 behavior: HitTestBehavior.translucent,
-                onTapDown: (details) {
+                onTapDown: (details) async {
                   final x = (details.localPosition.dx / constraints.maxWidth)
                       .clamp(0.0, 1.0);
                   final y = (details.localPosition.dy / constraints.maxHeight)
                       .clamp(0.0, 1.0);
-                  setState(() => _tapNormalized = Offset(x, y));
-                  CameraBridge.setControls(focusX: x, focusY: y);
+                  setState(() {
+                    _tapNormalized = Offset(x, y);
+                    _focusSuccessful = null;
+                  });
+                  try {
+                    final focus = await CameraBridge.setControls(
+                      focusX: x,
+                      focusY: y,
+                    );
+                    if (mounted) {
+                      setState(() {
+                        _focusSuccessful =
+                            focus['isFocusSuccessful'] as bool?;
+                      });
+                    }
+                  } catch (_) {
+                    // 对焦失败不阻断取景，保留选点框即可。
+                  }
                 },
                 child: CustomPaint(
                   painter: RulerPainter(
@@ -192,7 +301,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
         Positioned(
           left: 0,
           right: 0,
-          bottom: 32,
+          bottom: 24,
           child: Center(
             child: FloatingActionButton(
               onPressed: _starting || _capturing ? null : _capture,
@@ -212,6 +321,48 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     );
   }
 
+  Widget _aspectSelector() {
+    return SafeArea(
+      top: false,
+      child: Container(
+        color: Colors.black,
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: _ratios.map((ratio) {
+            final selected = ratio == _aspectRatio;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: ChoiceChip(
+                label: Text(ratio),
+                selected: selected,
+                onSelected: (_) => _selectAspect(ratio),
+                backgroundColor: Colors.white10,
+                selectedColor: Colors.white24,
+                labelStyle: TextStyle(
+                  color: selected ? Colors.white : Colors.white70,
+                  fontSize: 12,
+                ),
+                side: const BorderSide(color: Colors.white24),
+                visualDensity: VisualDensity.compact,
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  double _displayRatio() {
+    final base = switch (_aspectRatio) {
+      '1:1' => 1.0,
+      '16:9' => 16 / 9,
+      _ => 4 / 3,
+    };
+    final portrait = MediaQuery.of(context).orientation == Orientation.portrait;
+    return portrait ? 1 / base : base;
+  }
+
   Widget _statusBar() {
     final brightness = _latest['brightness'];
     final scene = _latest['scene'];
@@ -219,9 +370,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     final tapText = tap == null
         ? ''
         : ' · 点 (${tap.dx.toStringAsFixed(2)}, ${tap.dy.toStringAsFixed(2)})';
+    final focusText = _focusSuccessful == null
+        ? ''
+        : ' · AF ${_focusSuccessful! ? '✓' : '×'}';
     final text = _starting
         ? '正在启动相机…'
-        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}$tapText';
+        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}'
+            ' · $_aspectRatio$focusText$tapText';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(

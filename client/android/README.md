@@ -111,7 +111,7 @@ flutter run
 | 周 | 内容 | 状态 |
 | --- | --- | --- |
 | 1 | CameraX 预览、ImageCapture、私有目录 JPEG、错误码 | 基线完成 |
-| 2 | 对焦/测光、曝光、变焦、闪光、前后摄选择 | 基线完成；CoordinateMapper 完成，待真机标定 |
+| 2 | 对焦/测光、曝光、变焦、闪光、4:3/1:1/16:9 | 共享 ViewPort + 三画幅完成；待 W02.3 真机 12 组 |
 | 3 | EXIF 转正、静态照片渲染 | 基线完成；GPU LUT/颗粒/边框待接 |
 | 4 | 四类场景模型 | 接口完成，TFLite 模型未包含 |
 | 5 | 构图评分 | 已实现公式与单元测试 |
@@ -122,6 +122,16 @@ flutter run
 | 10 | 性能测量 | 待真机 |
 | 11 | 误判回归 | 待真机样本 |
 | 12 | release 签名与 APK | 待 A 的 keystore 和 Flutter 环境 |
+
+## W02.3 三画幅校准
+
+三画幅入口、共享 ViewPort、start/capture metadata、重复 request 完整字段、
+切画幅/旋转清框和 `isFocusSuccessful` 已接入。12 组真机表在：
+
+- [W02_3_CALIBRATION.md](W02_3_CALIBRATION.md)
+
+当前仍不能声称 4:3/1:1/16:9 已通过真机校准；需要 A 用 ruler.svg 回填
+前后摄 × 三画幅 × 横竖屏共 12 组，并附原片与截图。
 
 ## 标尺校准（ruler.svg）
 

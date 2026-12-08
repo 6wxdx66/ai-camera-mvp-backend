@@ -81,6 +81,9 @@ App 内置三组 Mock 数据，随机生成场景、评分、建议和解释卡�
 Word 版（可直接发给 A）：
 [`docs/光迹_Android_B与A对接清单.docx`](docs/光迹_Android_B与A对接清单.docx)。
 
+W02.3 三画幅真机校准表：
+[`client/android/W02_3_CALIBRATION.md`](client/android/W02_3_CALIBRATION.md)。
+
 > 这台开发机没有 Flutter/Android SDK，所以仓库没有附带构建好的 APK；
 > 需要 A 的 Flutter 工程执行 `flutter build apk --release`。
 
