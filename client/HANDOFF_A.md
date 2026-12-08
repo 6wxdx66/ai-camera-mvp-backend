@@ -1,9 +1,10 @@
 # 光迹 Android · B 同学与 A 同学对接清单
 
-> 版本：v1.0  
-> 日期：2026-12-04  
+> 版本：v2.0  
+> 日期：2026-12-08  
 > 仓库：<https://github.com/6wxdx66/ai-camera-mvp-backend>  
-> 代码提交：`63bf0b8`  
+> 代码提交：`ad2410e`  
+> 文档版本：v2.0  
 > 基线提交：`484d955`  
 > 适用平台：Android 真机 / Flutter
 
@@ -90,7 +91,7 @@ git pull
 确认提交：
 
 ```text
-63bf0b8 feat(android): add CameraX native layer and rule engines
+ad2410e feat(android): add three-aspect viewport and W02.3 metadata
 ```
 
 ### 3.2 确认包名
@@ -261,10 +262,10 @@ client/lib/native/camera_bridge.dart
 
 | 方法 | 参数 | 返回 |
 | --- | --- | --- |
-| `start` | `lens`、`targetRotation` | `sessionId`、能力表 |
+| `start` | `lens`、`targetRotation`、`aspectRatio` | `sessionId`、能力表 |
 | `stop` | 无 | `null` |
-| `capture` | `requestId` | `path`、`width`、`height`、`recipeId` |
-| `setControls` | `zoom`、`exposure`、`flash`、`focusX`、`focusY` | `null` |
+| `capture` | `requestId` | `path`、EXIF、尺寸、矩阵、`cropRect` |
+| `setControls` | `zoom`、`exposure`、`flash`、`focusX`、`focusY` | `isFocusSuccessful` |
 | `setFilter` | 滤镜 recipe | 规范化 recipe |
 | `renderPhoto` | `inputPath`、`recipe` | 成片路径、宽高 |
 
@@ -273,15 +274,16 @@ client/lib/native/camera_bridge.dart
 ```json
 {
   "sessionId": "uuid",
-  "hasFlash": true,
-  "minZoom": 1.0,
-  "maxZoom": 8.0,
-  "exposureMin": -12,
-  "exposureMax": 12,
-  "previewWidth": 1080,
-  "previewHeight": 1920,
-  "captureWidth": 3000,
-  "captureHeight": 4000
+  "aspectRatio": "4:3",
+  "viewSizePx": {"width": 1080, "height": 1440},
+  "contentRect": {"x": 0, "y": 0, "w": 1080, "h": 1440},
+  "cropRect": {"x": 0, "y": 0, "w": 1, "h": 1},
+  "cropSpace": "normalized_capture",
+  "sourceWidth": 3000,
+  "sourceHeight": 4000,
+  "rotationDegrees": 0,
+  "previewMirrored": false,
+  "jpegMirrored": false
 }
 ```
 
@@ -294,15 +296,31 @@ client/lib/native/camera_bridge.dart
   "path": "/data/user/0/<包名>/files/captures/req_....jpg",
   "width": 3000,
   "height": 4000,
+  "jpegWidth": 4000,
+  "jpegHeight": 3000,
+  "jpegOrientedWidth": 3000,
+  "jpegOrientedHeight": 4000,
+  "exifOrientation": 6,
+  "rotationDegrees": 0,
+  "previewMirrored": false,
+  "jpegMirrored": false,
+  "contentRect": {"x": 0, "y": 0, "w": 1080, "h": 1440},
+  "cropRect": {"x": 0, "y": 0, "w": 1, "h": 1},
+  "cropSpace": "normalized_capture",
+  "sourceWidth": 4000,
+  "sourceHeight": 3000,
+  "jpegToViewMatrix": [0.27, 0, 0, 0, 0.27, 0, 0, 0, 1],
+  "viewToJpegMatrix": [3.70, 0, 0, 0, 3.70, 0, 0, 0, 1],
   "reused": false,
   "recipeId": "original",
   "recipeVersion": 1
 }
 ```
 
-- 同一 `requestId` 重复调用返回同一路径，`reused=true`。
+- 同一 `requestId` 重复调用返回完整 metadata，`reused=true`。
 - 写盘先写 `.tmp`，成功后 rename，避免半张文件。
 - 原片在应用私有目录，不写公共相册。
+- 点按对焦返回 `{"isFocusSuccessful": true/false}`；没有请求对焦时为 `null`。
 
 ### 4.5 事件
 
@@ -385,7 +403,7 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 | 周 | 内容 | 当前状态 |
 | --- | --- | --- |
 | 1 | CameraX 预览、ImageCapture、私有目录 JPEG | 基线完成，待真机 |
-| 2 | 对焦/测光、曝光、变焦、闪光 | 原生方法完成，待 UI 和真机 |
+| 2 | 对焦/测光、曝光、变焦、闪光、4:3/1:1/16:9 | 共享 ViewPort + 三画幅完成，待 12 组真机 |
 | 3 | GPU 滤镜、静态成片 | EXIF+色彩矩阵基线完成，LUT/颗粒/边框待接 |
 | 4 | 四类场景模型 | 接口完成，TFLite 模型未包含 |
 | 5 | 构图评分 | 公式完成 + JUnit 测试 |
@@ -414,11 +432,21 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 ### 第 2 周
 
 - [ ] 点按画面对焦
+- [ ] 点按后返回 isFocusSuccessful
 - [ ] 曝光补偿不越界
 - [ ] 变焦不越界
 - [ ] 闪光开关生效
 - [ ] 前后摄切换失败能恢复旧输入
 - [ ] 横竖屏切换后预览比例正确
+
+### 三画幅 / W02.3
+
+- [ ] 4:3 / 1:1 / 16:9 都能切换并重绑
+- [ ] 切画幅后旧选点框消失
+- [ ] 横竖屏旋转后旧选点框消失
+- [ ] 内容区外点击不对焦
+- [ ] 前后摄镜像只发生一次
+- [ ] 12 组误差表全部 ≤3%
 
 ### 第 5 周
 
@@ -486,13 +514,15 @@ JPEG 路径：
 ## 9. 可直接发给 A 的消息
 
 ```text
-A，Android 代码基线是 63bf0b8。
+A，Android 代码基线是 ad2410e。
 
 Android 原生层在：
 client/android/app/src/main/kotlin/com/guangji/photoguide
 
 接入步骤看：
 client/android/README.md
+W02.3 表：
+client/android/W02_3_CALIBRATION.md
 
 请先做第 1 周验收：
 1. 把原生包合入你的 Flutter 工程
@@ -501,9 +531,10 @@ client/android/README.md
 4. 合入 MainActivity 的 configureFlutterEngine
 5. flutter pub get && flutter run
 6. 打开“CameraX 实拍（原生）”，拍一张，返回 JPEG 路径
+7. 三画幅 × 前后摄 × 横竖屏，回填 12 组表
 
 把包名、Flutter/AGP/Kotlin 版本、机型/API、flutter doctor -v、
-adb devices -l 和首拍结果发我。报错就发最后 30 行日志。
+adb devices -l、12 组表、原片和截图发我。报错就发最后 30 行日志。
 ```
 
 ---
@@ -511,6 +542,8 @@ adb devices -l 和首拍结果发我。报错就发最后 30 行日志。
 ## 10. 相关文件
 
 - [Android 接入说明](android/README.md)
+- [W02.3 三画幅校准表](android/W02_3_CALIBRATION.md)
+- [Word 版对接清单（8 页）](../docs/光迹_Android_B与A对接清单.docx)
 - [CameraBridge.kt](android/app/src/main/kotlin/com/guangji/photoguide/camera/CameraBridge.kt)
 - [CameraController.kt](android/app/src/main/kotlin/com/guangji/photoguide/camera/CameraController.kt)
 - [CompositionScorer.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/CompositionScorer.kt)
