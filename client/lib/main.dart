@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +8,8 @@ import 'package:image_picker/image_picker.dart';
 
 import 'camera/camera_preview_page.dart';
 import 'local_mock.dart';
+import 'works/work_store.dart';
+import 'works/work_review_page.dart';
 
 /// 默认离线 Mock：不需要服务器、不需要网络。
 /// 以后接真实 AI 时，把这里改成 false，并配置下面的 API_BASE。
@@ -39,7 +42,9 @@ class PhotoGuideApp extends StatelessWidget {
         colorSchemeSeed: const Color(0xFF2E6B5E),
         scaffoldBackgroundColor: const Color(0xFFF7F6F2),
       ),
-      home: const HomePage(),
+      home: defaultTargetPlatform == TargetPlatform.android && !kIsWeb
+          ? CameraPreviewPage(returnPhoto: false, analysisBuilder: (_) => const HomePage())
+          : const HomePage(),
     );
   }
 }
@@ -132,6 +137,22 @@ class _HomePageState extends State<HomePage> {
     });
   }
 
+  Future<void> _openLatestWork() async {
+    try {
+      final works = await WorkStore.instance.load();
+      if (!mounted) return;
+      if (works.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('还没有已保存作品')));
+        return;
+      }
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => WorkReviewPage(work: works.first)));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('读取作品失败：$error')));
+    }
+  }
+
   Future<void> _analyze(bool after) async {
     final file = after ? _after : _before;
     if (file == null) return;
@@ -159,7 +180,7 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _compare() async {
+  Future<void> _comparePhotos() async {
     if (_before == null || _after == null) return;
 
     setState(() {
@@ -222,6 +243,11 @@ class _HomePageState extends State<HomePage> {
         title: const Text('旅行人像拍摄指导'),
         centerTitle: false,
         actions: [
+          IconButton(
+            tooltip: '最近作品',
+            icon: const Icon(Icons.photo_outlined),
+            onPressed: _openLatestWork,
+          ),
           if (!kUseLocalMock)
             IconButton(
               tooltip: '设置服务器地址',
@@ -250,7 +276,7 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 16),
           if (_before != null && _after != null)
             FilledButton.icon(
-              onPressed: _loading ? null : _compare,
+              onPressed: _loading ? null : _comparePhotos,
               icon: const Icon(Icons.compare_arrows),
               label: const Text('看看前后差别'),
             ),

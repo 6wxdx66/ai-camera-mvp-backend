@@ -484,3 +484,24 @@ adb devices -l 和首拍结果发我。报错就发最后 30 行日志。
 - [CompositionScorer.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/CompositionScorer.kt)
 - [Flutter CameraBridge](lib/native/camera_bridge.dart)
 - [CameraPreviewPage](lib/camera/camera_preview_page.dart)
+
+## 2026-12-08 W01.3 真机回执（B）
+设备：荣耀 X50i+，Android 14。B 确认以下四项通过：
+- 冷启动直接取景并连续拍摄。
+- 缩略图打开原片后返回继续拍。
+- 强行停止再启动仍可打开同一原片。
+- 照片分析页拍照后正确回传。
+其余未报告的异常场景保留原状态，不视为通过。
+
+## 2026-12-08 W02.2 真机观察回执（B）
+荣耀 X50i+，Android 14：本轮发给 B 的四项真机检查均通过（前后摄中心/四角、裁切镜像与横竖屏位置、连续点两处、相机控件不误触）。这是 B 的真机观察结果；原生仍未返回 isFocusSuccessful，不作为自动对焦成功状态证明。其余未报告场景保持原状态。
+
+W02.3 电脑端校准材料见 calibration/W02_3.md；第 2 周结论等待 B 的 12 组合数据后再更新。
+
+## W02.3 校准包（2026-12-08）
+实际逐文件纳入 B 提交 ad2410e9e1b57283ff96b6d4e44bc54af33dd07b：CameraBridge.kt、CameraController.kt、CameraModels.kt、Flutter camera_bridge.dart，另保留 B ruler.svg/ruler_overlay.dart 与校准表。Flutter 取景页按 B 的比例容器/重绑行为合并，保留 A 的默认相机首页、控件、保存与最近照片。原生保留 A 的 startGeneration 取消旧启动修复。
+包：calibration/builds/w023-ad2410e-debug.apk；构建日志 w023-build.log；metadata 测试日志 w023-metadata-tests.log；签名检查 w023-apk-check.log；实际插件版本 w023-versions.log。
+包名 com.guangji.photoguide，versionName 0.1.0 / versionCode 1，compileSdk/targetSdk 36，minSdk 24（aapt 实测）；Flutter 3.50.1（flutter --version），AGP 9.3.1 / Kotlin 2.4.20（Gradle 实际插件 JAR）。debug v2 签名通过，安装待 B 真机确认。
+手机操作：右侧画幅按钮循环 4:3→1:1→16:9；切镜在右下。debug 右侧复制图标复制点按数据，依次点 A/B/TL/TR/BL/BR；数据含预览本地逻辑像素、归一化坐标、DPR、镜头、画幅、方向。每张照片 metadata 含截至拍摄时的点按快照。缩略图打开原图，右上“复制本次拍摄数据”复制与该 requestId 对应的 JSON；旧记录缺数据时只提示、不影响回看。
+保留 B 原生 metadata 原值（含 normalized_capture）；cropRect=(0,0,1,1)、镜像标志和矩阵是 B 的实现约定，不作为12组实测结论。B 当前 JPEG→预览矩阵未显式含前摄镜像项，需真机按约定核对。JSON missingFields 标注未返回项；不会补造原生数据。
+标尺：client/assets/ruler.svg；回填表：client/android/W02_3_CALIBRATION.md。12组等待 B 真机回传，第2周结论不提前更新。

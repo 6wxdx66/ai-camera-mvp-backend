@@ -1,0 +1,5 @@
+00:00 +0: loading D:/ai-camera-mvp-backend/client/test/work_store_test.dart
+00:00 +0: two JPEG records retain their own native metadata after reload
+00:00 +1: JPEG review decodes original
+00:00 +2: success, duplicate callbacks, restart and failure
+00:00 +3: All tests passed!

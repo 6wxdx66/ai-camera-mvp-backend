@@ -10,6 +10,8 @@ payload.json
 公网地址二维码.png
 client/.dart_tool/
 client/build/
+*.apk
+*.aab
 client/.flutter-plugins
 client/.flutter-plugins-dependencies
 client/android/.gradle/

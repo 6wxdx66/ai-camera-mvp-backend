@@ -1,46 +1,214 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart';
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
+import '../works/work_store.dart';
+import '../works/work_review_page.dart';
+import 'camera_controls.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
 /// 拍照成功后把应用私有目录里的 JPEG 路径 pop 回首页，
 /// 首页继续复用原来的分析/解释卡片逻辑。
 class CameraPreviewPage extends StatefulWidget {
-  const CameraPreviewPage({super.key});
+  const CameraPreviewPage(
+      {super.key,
+      this.returnPhoto = true,
+      this.analysisBuilder,
+      this.workStore});
+  final WorkStore? workStore;
+  final bool returnPhoto;
+  final WidgetBuilder? analysisBuilder;
 
   @override
   State<CameraPreviewPage> createState() => _CameraPreviewPageState();
 }
 
-class _CameraPreviewPageState extends State<CameraPreviewPage> {
+class _CameraPreviewPageState extends State<CameraPreviewPage>
+    with WidgetsBindingObserver {
   bool _permissionGranted = false;
   bool _starting = true;
   bool _capturing = false;
   bool _started = false;
+  bool _permissionBusy = false;
+  bool _inAnalysis = false;
+  final _controls = CameraControls();
+  bool _controlsBusy = false;
+  String? _expandedControl;
+  Timer? _waitTimer;
+  Timer? _focusTimer;
+  Offset? _focusPoint;
+  int _focusRequest = 0;
+  final List<Map<String, dynamic>> _calibrationTaps = [];
+  Orientation? _orientation;
+  bool _rebinding = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = MediaQuery.orientationOf(context);
+    if (_orientation != null && _orientation != next) {
+      _clearFocus();
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _rebind(); });
+    }
+    _orientation = next;
+  }
+
+  Future<void> _rebind([String? ratio]) async {
+    if (_rebinding || _controlsBusy || _capturing || !_permissionGranted) return;
+    _rebinding = true;
+    _calibrationTaps.clear();
+    setState(() { _clearFocus(); _starting = true; _started = false;
+      if (ratio != null) _controls.aspectRatio = ratio; });
+    await _eventSubscription?.cancel();
+    _eventSubscription = null;
+    try {
+      await CameraBridge.stop();
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) await _startCamera();
+    } finally { _rebinding = false; }
+  }
+
+  Future<void> _copyTaps() async {
+    await Clipboard.setData(ClipboardData(text: const JsonEncoder.withIndent('  ').convert({
+      'coordinateSpace': 'PreviewView display coordinates; logical px and normalized; native px derived using DPR',
+      'taps': _calibrationTaps,
+    })));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('点按坐标已复制：按 A、B、TL、TR、BL、BR 顺序记录')));
+  }
+
+  void _clearFocus() {
+    _focusRequest++;
+    _focusTimer?.cancel();
+    _focusPoint = null;
+  }
+
+  Future<void> _focusAt(Offset point, Size size) async {
+    if (!_started ||
+        _starting ||
+        _capturing ||
+        _controlsBusy ||
+        _inAnalysis ||
+        _error != null ||
+        !size.contains(point)) return;
+    final request = ++_focusRequest;
+    _calibrationTaps.add({'sequence': _calibrationTaps.length + 1,
+      'lens': _controls.lens, 'aspectRatio': _controls.aspectRatio,
+      'orientation': _orientation?.name, 'x': point.dx, 'y': point.dy,
+      'viewWidth': size.width, 'viewHeight': size.height,
+      'normalizedX': point.dx / size.width, 'normalizedY': point.dy / size.height,
+      'devicePixelRatio': MediaQuery.devicePixelRatioOf(context)});
+    _focusTimer?.cancel();
+    setState(() => _focusPoint = point);
+    _focusTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && request == _focusRequest)
+        setState(() => _focusPoint = null);
+    });
+    try {
+      // PreviewView owns crop/rotation/mirroring. Send view-relative coordinates once.
+      await CameraBridge.setControls(
+          focusX: point.dx / size.width, focusY: point.dy / size.height);
+      // The existing native result is void, not proof of autofocus success.
+    } catch (_) {
+      if (mounted && request == _focusRequest) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法发起对焦，请重试')));
+      }
+    }
+  }
+
+  String? _waitMessage;
+
+  void _beginWait(String message) {
+    _waitTimer?.cancel();
+    _waitMessage = null;
+    _waitTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted) setState(() => _waitMessage = message);
+    });
+  }
+
+  void _endWait() {
+    _waitTimer?.cancel();
+    if (mounted) setState(() => _waitMessage = null);
+  }
+
   String? _error;
-  Map<String, dynamic> _latest = <String, dynamic>{};
+  SavedWork? _recent;
+  WorkStore get _store => widget.workStore ?? WorkStore.instance;
+
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _requestPermission();
+    _restoreRecent();
   }
 
-  Future<void> _requestPermission() async {
-    if (!Platform.isAndroid) {
+  Future<void> _restoreRecent() async {
+    try {
+      final works = await _store.load();
+      if (mounted) setState(() => _recent = works.isEmpty ? null : works.first);
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('最近照片记录读取失败，仍可继续拍照')));
+    }
+  }
+
+  Future<void> _openRecent() async {
+    final work = _recent;
+    if (work == null || _capturing || _inAnalysis) return;
+    if (!await File(work.path).exists()) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('这张照片的原片已丢失，仍可继续拍照')));
+      return;
+    }
+    if (!mounted) return;
+    await _openSecondary((_) => WorkReviewPage(work: work));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_permissionGranted) {
+      _requestPermission(request: false);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    // Rotation/window changes invalidate view-local points, not sensor coordinates.
+    if (mounted) setState(_clearFocus);
+  }
+
+  Future<void> _requestPermission({bool request = true}) async {
+    if (_permissionBusy) return;
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       setState(() => _error = 'CameraX 取景只支持 Android。');
       return;
     }
-    final status = await Permission.camera.request();
+    _permissionBusy = true;
+    final status = await (() async {
+      final current = await Permission.camera.status;
+      return request && !current.isGranted
+          ? await Permission.camera.request()
+          : current;
+    })()
+        .whenComplete(() => _permissionBusy = false);
     if (!mounted) return;
     if (status.isGranted || status.isLimited) {
-      setState(() => _permissionGranted = true);
+      setState(() {
+        _permissionGranted = true;
+        _error = null;
+      });
     } else {
       setState(() => _error = '没有相机权限。请允许相机权限后再试。');
     }
@@ -48,38 +216,62 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
 
   Future<void> _startCamera() async {
     if (_started) return;
+    _beginWait('正在打开相机');
     _started = true;
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
     try {
-      final capabilities = await CameraBridge.start(lens: 'back');
+      final capabilities = await CameraBridge.start(lens: _controls.lens, aspectRatio: _controls.aspectRatio);
+      _controls.reset(capabilities);
       if (!mounted) return;
       setState(() {
         _starting = false;
-        _latest = capabilities;
       });
       _eventSubscription = CameraBridge.events.listen((event) {
-        if (mounted) setState(() => _latest = event);
+        // Keep the existing event subscription scoped to this session.
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
+        _started = false;
         _starting = false;
         _error = '相机启动失败：${error.toString()}';
       });
+    } finally {
+      _endWait();
     }
   }
 
   Future<void> _capture() async {
-    if (_capturing) return;
-    setState(() => _capturing = true);
+    if (_capturing || _controlsBusy) return;
+    setState(() {
+      _expandedControl = null;
+      _capturing = true;
+    });
     try {
       final requestId = 'req_${DateTime.now().millisecondsSinceEpoch}';
-      final result = await CameraBridge.capture(requestId);
-      final path = result['path'] as String?;
+      final work = await (widget.workStore ?? WorkStore.instance)
+          .capture(requestId, () async {
+            final result = await CameraBridge.capture(requestId);
+            return {...result, 'calibrationTaps': List<Map<String, dynamic>>.from(_calibrationTaps)};
+          });
+      final path = work.path;
       if (!mounted) return;
-      if (path == null || path.isEmpty) {
+      if (path.isEmpty) {
         throw StateError('没有拿到照片路径');
       }
-      Navigator.of(context).pop(path);
+      if (widget.returnPhoto) {
+        Navigator.of(context).pop(path);
+      } else {
+        setState(() {
+          _capturing = false;
+          _recent = work;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('照片已保存'), duration: Duration(seconds: 1)));
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() => _capturing = false);
@@ -89,37 +281,128 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     }
   }
 
+  Future<void> _changeControls(Future<void> Function() action,
+      {bool switching = false}) async {
+    if (_controlsBusy || _capturing || _starting) return;
+    setState(() {
+      _clearFocus();
+      _controlsBusy = true;
+    });
+    if (switching) _beginWait('正在切换镜头');
+    try {
+      await action();
+    } catch (error) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('相机控件操作失败：$error')));
+    } finally {
+      if (switching) _endWait();
+      if (mounted) setState(() => _controlsBusy = false);
+    }
+  }
+
+  bool get _controlsEnabled =>
+      !_starting && !_capturing && !_controlsBusy && _error == null;
+
+  Widget _compactButton(
+          {required Widget child,
+          required VoidCallback? onPressed,
+          String? tooltip}) =>
+      Material(
+          color: Colors.black45,
+          borderRadius: BorderRadius.circular(24),
+          child: tooltip == null
+              ? TextButton(onPressed: onPressed, child: child)
+              : IconButton(
+                  tooltip: tooltip,
+                  onPressed: onPressed,
+                  icon: child,
+                  color: Colors.white,
+                  disabledColor: Colors.white38));
+
+  void _toggleControl(String name) => setState(() {
+        _expandedControl = _expandedControl == name ? null : name;
+      });
+
+  Widget _slider() {
+    final zoom = _expandedControl == 'zoom';
+    return Material(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(16),
+        child: Slider(
+          value: zoom ? _controls.zoom : _controls.exposure.toDouble(),
+          min: zoom ? _controls.minZoom : _controls.minExposure.toDouble(),
+          max: zoom ? _controls.maxZoom : _controls.maxExposure.toDouble(),
+          divisions: !zoom && _controls.maxExposure > _controls.minExposure
+              ? _controls.maxExposure - _controls.minExposure
+              : null,
+          onChanged: !_controlsEnabled ||
+                  (zoom
+                      ? _controls.maxZoom <= _controls.minZoom
+                      : _controls.maxExposure <= _controls.minExposure)
+              ? null
+              : (value) => _changeControls(() => zoom
+                  ? _controls.apply(newZoom: value)
+                  : _controls.apply(newExposure: value.round())),
+        ));
+  }
+
   @override
   void dispose() {
+    _focusTimer?.cancel();
+    _waitTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _eventSubscription?.cancel();
-    if (_started) {
-      CameraBridge.stop();
-    }
+    unawaited(CameraBridge.stop().catchError((Object _) {}));
     super.dispose();
+  }
+
+  Future<void> _openAnalysis() async {
+    if (widget.analysisBuilder == null) return;
+    await _openSecondary(widget.analysisBuilder!);
+  }
+
+  Future<void> _openSecondary(WidgetBuilder builder) async {
+    if (_inAnalysis || _capturing || _controlsBusy) return;
+    setState(() {
+      _clearFocus();
+      _inAnalysis = true;
+    });
+    await _eventSubscription?.cancel();
+    _eventSubscription = null;
+    await CameraBridge.stop();
+    if (!mounted) return;
+    _started = false;
+    await Navigator.of(context).push(MaterialPageRoute(builder: builder));
+    if (!mounted) return;
+    setState(() {
+      _inAnalysis = false;
+      _starting = true;
+      _error = null;
+    });
+    await _requestPermission(request: false);
+    await _restoreRecent();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        title: const Text('CameraX 实拍'),
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-      ),
-      body: _buildBody(),
+      body: SafeArea(child: _buildBody()),
     );
   }
 
   Widget _buildBody() {
-    if (_error != null) {
+    if (_inAnalysis) return const SizedBox.expand();
+    if (_error != null && !_permissionGranted) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.no_photography_outlined, color: Colors.white54, size: 42),
+              const Icon(Icons.no_photography_outlined,
+                  color: Colors.white54, size: 42),
               const SizedBox(height: 12),
               Text(
                 _error!,
@@ -145,23 +428,161 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
+        Center(child: AspectRatio(
+          aspectRatio: _orientation == Orientation.landscape
+            ? (_controls.aspectRatio == '1:1' ? 1 : _controls.aspectRatio == '16:9' ? 16/9 : 4/3)
+            : (_controls.aspectRatio == '1:1' ? 1 : _controls.aspectRatio == '16:9' ? 9/16 : 3/4),
+          child: Stack(fit: StackFit.expand, children: [
         AndroidView(
           viewType: 'guangji/camera_preview',
           onPlatformViewCreated: (_) => _startCamera(),
         ),
+        Positioned.fill(
+            child: LayoutBuilder(
+                builder: (context, constraints) => GestureDetector(
+                      key: const ValueKey('preview-focus-surface'),
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (details) =>
+                          _focusAt(details.localPosition, constraints.biggest),
+                      child: const SizedBox.expand(),
+                    ))),
+        if (_focusPoint != null)
+          Positioned(
+              left: _focusPoint!.dx - 24,
+              top: _focusPoint!.dy - 24,
+              child: IgnorePointer(
+                  child: Semantics(
+                      label: '已点选对焦位置',
+                      child: Container(
+                        key: const ValueKey('focus-selection'),
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                            border: Border.all(color: Colors.white, width: 2)),
+                      )))),
+          ]))),
+        Positioned(top: 64, right: 12, child: _compactButton(
+          onPressed: _controlsEnabled ? () => _rebind(_controls.aspectRatio == '4:3' ? '1:1' : _controls.aspectRatio == '1:1' ? '16:9' : '4:3') : null,
+          child: Text(_controls.aspectRatio, style: const TextStyle(color: Colors.white)))),
+        if (kDebugMode) Positioned(top: 112, right: 12, child: _compactButton(
+          tooltip: '复制点按坐标', onPressed: _copyTaps, child: const Icon(Icons.content_copy))),
         Positioned(
-          top: 12,
-          left: 12,
-          right: 12,
-          child: _statusBar(),
+            top: 8,
+            left: 12,
+            child: _compactButton(
+                tooltip: _controls.hasFlash ? '闪光灯 ${_controls.flash}' : '无闪光灯',
+                onPressed: _controlsEnabled && _controls.hasFlash
+                    ? () => _changeControls(() => _controls.apply(
+                        newFlash: _controls.flash == 'off'
+                            ? 'on'
+                            : _controls.flash == 'on'
+                                ? 'auto'
+                                : 'off'))
+                    : null,
+                child: Icon(_controls.flash == 'on'
+                    ? Icons.flash_on
+                    : _controls.flash == 'auto'
+                        ? Icons.flash_auto
+                        : Icons.flash_off))),
+        if (widget.analysisBuilder != null)
+          Positioned(
+              top: 8,
+              right: 12,
+              child: _compactButton(
+                  onPressed: _capturing || _inAnalysis || _controlsBusy
+                      ? null
+                      : _openAnalysis,
+                  child: const Text('照片分析',
+                      style: TextStyle(color: Colors.white)))),
+        Positioned(
+            right: 16,
+            bottom: 48,
+            child: _compactButton(
+                tooltip: '切换镜头',
+                onPressed: _controlsEnabled
+                    ? () =>
+                        _changeControls(_controls.switchLens, switching: true)
+                    : null,
+                child: const Icon(Icons.flip_camera_android))),
+        Positioned(
+            bottom: 140,
+            left: 0,
+            right: 0,
+            child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _compactButton(
+                      onPressed: _controlsEnabled
+                          ? () => _toggleControl('zoom')
+                          : null,
+                      child: Text('${_controls.zoom.toStringAsFixed(1)}×',
+                          style: const TextStyle(color: Colors.white))),
+                  const SizedBox(width: 12),
+                  _compactButton(
+                      tooltip: '曝光',
+                      onPressed: _controlsEnabled
+                          ? () => _toggleControl('exposure')
+                          : null,
+                      child: const Icon(Icons.exposure)),
+                ])),
+        if (_expandedControl != null)
+          Positioned(bottom: 196, left: 48, right: 48, child: _slider()),
+        if (_error != null)
+          Center(
+              child: Card(
+                  child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(_error!, textAlign: TextAlign.center),
+              FilledButton(
+                  onPressed: _startCamera, child: const Text('重试启动相机')),
+            ]),
+          ))),
+        if (_waitMessage != null && _error == null)
+          Positioned(
+            top: 64,
+            left: 12,
+            right: 12,
+            child: _statusBar(),
+          ),
+        Positioned(
+          left: 16,
+          bottom: 48,
+          child: _recent == null
+              ? const SizedBox.shrink()
+              : Tooltip(
+                  message: '最近一张照片',
+                  child: InkWell(
+                    onTap: _capturing ? null : _openRecent,
+                    child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.file(
+                          File(_recent!.path),
+                          width: 56,
+                          height: 56,
+                          cacheWidth: 112,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox(
+                              width: 56,
+                              height: 56,
+                              child: Icon(Icons.broken_image_outlined,
+                                  color: Colors.white)),
+                        )),
+                  ),
+                ),
         ),
         Positioned(
           left: 0,
           right: 0,
           bottom: 32,
           child: Center(
-            child: FloatingActionButton(
-              onPressed: _starting || _capturing ? null : _capture,
+            child: FloatingActionButton.large(
+              tooltip: '拍照',
+              onPressed:
+                  _starting || _capturing || _controlsBusy || _error != null
+                      ? null
+                      : _capture,
               backgroundColor: Colors.white,
               foregroundColor: Colors.black,
               child: _capturing
@@ -179,11 +600,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
   }
 
   Widget _statusBar() {
-    final brightness = _latest['brightness'];
-    final scene = _latest['scene'];
-    final text = _starting
-        ? '正在启动相机…'
-        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}';
+    final text = _waitMessage!;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(

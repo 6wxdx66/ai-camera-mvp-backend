@@ -1,0 +1,251 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_app/camera/camera_preview_page.dart';
+import 'package:photo_app/main.dart';
+import 'package:photo_app/works/work_store.dart';
+import 'dart:io';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const camera = MethodChannel('guangji/camera');
+  const permission = MethodChannel('flutter.baseflow.com/permissions/methods');
+  var granted = false;
+  var failStart = false;
+  var starts = 0;
+  var stops = 0;
+  var listens = 0;
+  var cancels = 0;
+  final focusCalls = <Map<dynamic, dynamic>>[];
+
+  setUp(() {
+    granted = false;
+    focusCalls.clear();
+    failStart = false;
+    starts = stops = listens = cancels = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(permission, (call) async {
+      if (call.method == 'requestPermissions') return {1: granted ? 1 : 0};
+      return granted ? 1 : 0;
+    });
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+        (call) async {
+      if (call.method == 'create') return 1;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(camera, (call) async {
+      if (call.method == 'setControls' &&
+          (call.arguments as Map).containsKey('focusX')) {
+        focusCalls.add(call.arguments as Map);
+      }
+      if (call.method == 'start') {
+        starts++;
+        expect((call.arguments as Map)['lens'], 'back');
+        if (failStart) throw PlatformException(code: 'CAMERA_START_FAILED');
+        return {'sessionId': 'test-$starts'};
+      }
+      if (call.method == 'stop') stops++;
+      if (call.method == 'capture')
+        return {'path': File('test/fixtures/capture.jpg').absolute.path};
+      return null;
+    });
+    messenger.setMockMethodCallHandler(
+        const MethodChannel('guangji/camera/events'), (call) async {
+      if (call.method == 'listen') listens++;
+      if (call.method == 'cancel') cancels++;
+      return null;
+    });
+  });
+  tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  testWidgets('Android default opens camera', (tester) async {
+    granted = true;
+    await tester.pumpWidget(const PhotoGuideApp());
+    await tester.pump();
+    expect(find.byType(CameraPreviewPage), findsOneWidget);
+    expect(
+        tester
+            .widget<CameraPreviewPage>(find.byType(CameraPreviewPage))
+            .returnPhoto,
+        isFalse);
+    expect(find.text('照片分析'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('two captures stay on camera; analysis return restarts preview',
+      (tester) async {
+    granted = true;
+    final root = Directory('D:/DevTemp').createTempSync('camera-home-');
+    final store = WorkStore(() async => root);
+    await tester.pumpWidget(MaterialApp(
+        home: CameraPreviewPage(
+            returnPhoto: false,
+            workStore: store,
+            analysisBuilder: (_) =>
+                const Scaffold(body: Text('analysis-test')))));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump();
+    }
+    for (var i = 0; i < 2; i++) {
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('拍照'));
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      for (var wait = 0; wait < 20; wait++) {
+        await tester.pump();
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      }
+      expect(find.byType(CameraPreviewPage), findsOneWidget);
+      expect(
+          tester
+              .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+              .onPressed,
+          isNotNull);
+    }
+    await tester.runAsync(() async {
+      expect(await store.load(), hasLength(2));
+    });
+    await tester.runAsync(() async {
+      await tester.tap(find.text('照片分析'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(find.text('analysis-test'), findsOneWidget);
+    expect(stops, 1);
+    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    await tester.pumpAndSettle();
+    for (var wait = 0; wait < 5; wait++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+    expect(starts, 2);
+    expect(find.byType(AndroidView), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    root.deleteSync(recursive: true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  Future<void> pumpPage(WidgetTester tester) async {
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+  }
+
+  testWidgets('focus is view-relative, latest tap wins, controls do not focus',
+      (tester) async {
+    granted = true;
+    await pumpPage(tester);
+    final rect =
+        tester.getRect(find.byKey(const ValueKey('preview-focus-surface')));
+    final first = rect.topLeft + Offset(rect.width * .3, rect.height * .65);
+    final second = rect.topLeft + Offset(rect.width * .7, rect.height * .65);
+    await tester.tapAt(first);
+    await tester.pump();
+    await tester.tapAt(second);
+    await tester.pump();
+    expect(focusCalls, hasLength(2));
+    await tester.tap(find.byTooltip('曝光'));
+    await tester.pump();
+    expect(find.byType(Slider), findsOneWidget);
+    await tester.tap(find.byTooltip('曝光'));
+    await tester.pump();
+    expect(find.byType(Slider), findsNothing);
+    expect(focusCalls.last['focusX'], closeTo(.7, .001));
+    expect(focusCalls.last['focusY'], closeTo(.65, .001));
+    expect(tester.getCenter(find.byKey(const ValueKey('focus-selection'))).dx,
+        closeTo(second.dx, .01));
+    tester.binding.handleMetricsChanged();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('focus-selection')), findsNothing);
+    await tester.tapAt(rect.topLeft + Offset(rect.width * .5, rect.height * .25));
+    await tester.pump();
+    expect(focusCalls, hasLength(3));
+    await tester.tap(find.byTooltip('无闪光灯'));
+    await tester.tap(find.text('1.0×'));
+    await tester.pump();
+    await tester.drag(find.byType(Slider).first, const Offset(50, 0));
+    await tester.pump();
+    expect(focusCalls, hasLength(3));
+    await tester.tap(find.byTooltip('曝光'));
+    await tester.pump();
+    expect(find.byType(Slider), findsOneWidget);
+    await tester.tap(find.byTooltip('曝光'));
+    await tester.pump();
+    expect(find.byType(Slider), findsNothing);
+    await tester.pump(const Duration(milliseconds: 1300));
+    expect(find.byKey(const ValueKey('focus-selection')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+      'denial recovers on settings resume, starts only after view creation',
+      (tester) async {
+    await pumpPage(tester);
+    expect(find.text('打开应用设置'), findsOneWidget);
+    expect(starts, 0);
+    granted = true;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(AndroidView), findsOneWidget);
+    expect(starts, 1);
+    expect(find.textContaining('已就绪'), findsNothing);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+      'failed start retries and leaving cancels session/subscription before reentry',
+      (tester) async {
+    granted = true;
+    failStart = true;
+    await pumpPage(tester);
+    expect(find.text('重试启动相机'), findsOneWidget);
+    expect(starts, 1);
+    failStart = false;
+    await tester.tap(find.text('重试启动相机'));
+    await tester.pump();
+    await tester.pump();
+    for (var wait = 0; wait < 5; wait++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+    expect(starts, 2);
+    expect(listens, 1);
+    expect(find.textContaining('已就绪'), findsNothing);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(stops, 1);
+    expect(cancels, 1);
+    await pumpPage(tester);
+    expect(starts, 3);
+    expect(listens, 2);
+    expect(find.text('重试启动相机'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+}
+

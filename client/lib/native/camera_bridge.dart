@@ -15,11 +15,13 @@ class CameraBridge {
 
   static Future<Map<String, dynamic>> start({
     String lens = 'back',
-    int targetRotation = 0,
+    int targetRotation = -1,
+    String aspectRatio = '4:3',
   }) async {
     final result = await _channel.invokeMethod<Map<dynamic, dynamic>>('start', {
       'lens': lens,
       'targetRotation': targetRotation,
+      'aspectRatio': aspectRatio,
     });
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
@@ -36,7 +38,7 @@ class CameraBridge {
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
 
-  static Future<void> setControls({
+  static Future<Map<String, dynamic>> setControls({
     double? zoom,
     int? exposure,
     String? flash,
@@ -49,8 +51,12 @@ class CameraBridge {
     if (flash != null) arguments['flash'] = flash;
     if (focusX != null) arguments['focusX'] = focusX;
     if (focusY != null) arguments['focusY'] = focusY;
-    if (arguments.isEmpty) return;
-    await _channel.invokeMethod<void>('setControls', arguments);
+    if (arguments.isEmpty) return <String, dynamic>{};
+    final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+      'setControls',
+      arguments,
+    );
+    return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
 
   static Future<Map<String, dynamic>> setFilter(

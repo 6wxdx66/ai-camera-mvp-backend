@@ -1,0 +1,17 @@
+gradle.projectsEvaluated {
+  def p = gradle.rootProject.findProject(':app')
+  if (p == null) return
+  p.tasks.register('calibrationToolVersions') {
+    doLast {
+      ['org.jetbrains.kotlin.android','com.android.application'].each { id ->
+        def plugin = p.plugins.findPlugin(id)
+        def cls = plugin.class
+        while (cls != null) {
+          println('CALIBRATION_VERSION ' + id + ' ' + cls.name + ' ' + cls.protectionDomain?.codeSource?.location)
+          cls = cls.superclass
+        }
+      }
+    }
+  }
+}
+

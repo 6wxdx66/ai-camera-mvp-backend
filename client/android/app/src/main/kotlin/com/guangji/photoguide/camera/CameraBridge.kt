@@ -3,7 +3,6 @@ package com.guangji.photoguide.camera
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
-import android.view.Surface
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
 import com.guangji.photoguide.render.FilterRecipe
@@ -83,8 +82,8 @@ class CameraBridge(
         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
         val config = CameraStartConfig(
             lens = args["lens"]?.toString() ?: "back",
-            targetRotation = (args["targetRotation"] as? Number)?.toInt()
-                ?: Surface.ROTATION_0,
+            targetRotation = (args["targetRotation"] as? Number)?.toInt() ?: -1,
+            aspectRatio = args["aspectRatio"]?.toString() ?: "4:3",
         )
         controller.start(config) { outcome ->
             outcome.fold(
@@ -132,7 +131,7 @@ class CameraBridge(
         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
         controller.setControls(args) { outcome ->
             outcome.fold(
-                onSuccess = { result.success(null) },
+                onSuccess = { result.success(it) },
                 onFailure = {
                     result.error("CONTROL_FAILED", it.message ?: "control failed", null)
                 },
