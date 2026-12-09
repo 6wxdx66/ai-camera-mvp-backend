@@ -129,6 +129,7 @@ flutter run
 切画幅/旋转清框和 `isFocusSuccessful` 已接入。12 组真机表在：
 
 - [W02_3_CALIBRATION.md](W02_3_CALIBRATION.md)
+- [后摄 6 组回传与问题清单](../../docs/W02_3_后摄六组回传_A.md)
 
 当前仍不能声称 4:3/1:1/16:9 已通过真机校准；需要 B 用自己的手机（荣耀 X50i+ /
 Android 14）和 ruler.svg 回填前后摄 × 三画幅 × 横竖屏共 12 组，并附原片与截图。

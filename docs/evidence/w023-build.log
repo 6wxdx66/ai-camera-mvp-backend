@@ -1,0 +1,42 @@
+Resolving dependencies...
+Downloading packages...
+  cross_file 0.3.5+5 (0.4.0 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  permission_handler 11.4.0 (13.1.1 available)
+  permission_handler_android 12.1.0 (14.2.1 available)
+  permission_handler_apple 9.6.5 (9.7.0 available)
+  permission_handler_html 0.1.4+1 (0.1.5 available)
+  permission_handler_windows 0.2.6 (0.2.8 available)
+  test_api 0.7.14 (0.7.16 available)
+Got dependencies!
+8 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+pub get exit=0
+00:00 +0: loading D:/ai-camera-mvp-backend/client/test/camera_controls_test.dart
+00:00 +0: D:/ai-camera-mvp-backend/client/test/camera_controls_test.dart: rear/front flash, range boundaries and failed switch rollback
+00:00 +1: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: Android default opens camera (variant: TargetPlatform.android)
+00:00 +2: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: Android default opens camera (variant: TargetPlatform.android)
+00:00 +3: D:/ai-camera-mvp-backend/client/test/work_store_test.dart: JPEG review decodes original
+00:00 +4: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: two captures stay on camera; analysis return restarts preview (variant: TargetPlatform.android)
+00:00 +5: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: two captures stay on camera; analysis return restarts preview (variant: TargetPlatform.android)
+00:03 +6: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: focus is view-relative, latest tap wins, controls do not focus (variant: TargetPlatform.android)
+00:04 +7: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: denial recovers on settings resume, starts only after view creation (variant: TargetPlatform.android)
+00:04 +8: D:/ai-camera-mvp-backend/client/test/camera_preview_page_test.dart: failed start retries and leaving cancels session/subscription before reentry (variant: TargetPlatform.android)
+00:04 +9: All tests passed!
+tests exit=0
+Analyzing client...                                             
+
+   info - 'package:flutter/material.dart' is deprecated and shouldn't be used. Use package:material_ui/material_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - lib\camera\camera_preview_page.dart:7:1 - deprecated_member_use
+   info - 'withOpacity' is deprecated and shouldn't be used. Use .withValues() to avoid precision loss. Try replacing the use of the deprecated member with the replacement - lib\camera\camera_preview_page.dart:607:29 - deprecated_member_use
+   info - 'package:flutter/material.dart' is deprecated and shouldn't be used. Use package:material_ui/material_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - lib\camera\ruler_overlay.dart:3:1 - deprecated_member_use
+   info - 'package:flutter/material.dart' is deprecated and shouldn't be used. Use package:material_ui/material_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - lib\main.dart:5:1 - deprecated_member_use
+   info - 'withOpacity' is deprecated and shouldn't be used. Use .withValues() to avoid precision loss. Try replacing the use of the deprecated member with the replacement - lib\main.dart:446:22 - deprecated_member_use
+   info - 'package:flutter/material.dart' is deprecated and shouldn't be used. Use package:material_ui/material_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - lib\works\work_review_page.dart:5:1 - deprecated_member_use
+   info - 'package:flutter/material.dart' is deprecated and shouldn't be used. Use package:material_ui/material_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - test\camera_preview_page_test.dart:2:1 - deprecated_member_use
+   info - 'package:flutter/material.dart' is deprecated and shouldn't be used. Use package:material_ui/material_ui.dart instead. This feature was deprecated after v3.47.0-0.0.pre. Try replacing the use of the deprecated member with the replacement - test\work_store_test.dart:3:1 - deprecated_member_use
+
+8 issues found. (ran in 4.6s)
+analyze exit=1
+Running Gradle task 'assembleDebug'...                              3.1s
+√ Built build\app\outputs\flutter-apk\app-debug.apk
+build exit=0

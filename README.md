@@ -84,6 +84,9 @@ Word 版（可直接发给 A）：
 W02.3 三画幅真机校准表：
 [`client/android/W02_3_CALIBRATION.md`](client/android/W02_3_CALIBRATION.md)。
 
+后摄 6 组回传与问题清单：
+[`docs/W02_3_后摄六组回传_A.md`](docs/W02_3_后摄六组回传_A.md)。
+
 > 这台开发机没有 Flutter/Android SDK，所以仓库没有附带构建好的 APK；
 > 需要 A 的 Flutter 工程执行 `flutter build apk --release`。
 
