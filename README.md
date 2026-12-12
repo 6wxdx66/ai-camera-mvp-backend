@@ -2,7 +2,8 @@
 
 拍照小白的 AI 实时辅助相机 MVP。包含一个 FastAPI Mock 后端，
 以及一个**完全离线、不需要服务器**的 Flutter 客户端。
-当前不接真实 AI 模型，适合课程 MVP、客户端联调和答辩演示。
+当前接 ML Kit 人脸检测和 CameraX 实时引导；场景分类/评分仍用规则与 Mock，
+适合课程 MVP、客户端联调和答辩演示。
 
 ## 核心功能
 
@@ -68,15 +69,20 @@ App 内置三组 Mock 数据，随机生成场景、评分、建议和解释卡�
 - 点按对焦/测光、曝光、变焦、闪光
 - Flutter MethodChannel / EventChannel
 - 构图评分、光线判断、多人 IoU 跟踪、姿势角度、自动抓拍资格
+- ML Kit 人脸检测 + 分步引导 + 三套构图方案 + 倒计时自动拍
+- 拍后两问偏好 + 本地偏好重排方案
 - ruler.svg 透明标尺 + CoordinateMapper 裁切/旋转/镜像映射
 - EXIF 转正 + 静态照片色彩矩阵渲染基线
-- JUnit 规则测试
+- JUnit / Flutter 单测
 
 接入步骤、Gradle 依赖、权限和“已实现/待完成”对照表见
 [`client/android/README.md`](client/android/README.md)。
 
 给 A 的完整对接清单见 [`client/HANDOFF_A.md`](client/HANDOFF_A.md)：
 包含责任边界、MethodChannel 契约、Manifest/Gradle 配置、真机验收清单和回传格式。
+
+产品定位与 MVP 范围：
+[`docs/产品定位与功能范围_v2.md`](docs/产品定位与功能范围_v2.md)。
 
 Word 版（可直接发给 A）：
 [`docs/光迹_Android_B与A对接清单.docx`](docs/光迹_Android_B与A对接清单.docx)。

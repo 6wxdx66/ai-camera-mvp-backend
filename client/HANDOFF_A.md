@@ -3,7 +3,7 @@
 > 版本：v2.0  
 > 日期：2026-12-08  
 > 仓库：<https://github.com/6wxdx66/ai-camera-mvp-backend>  
-> 代码提交：`ad2410e`  
+> 代码基线：`ad2410e` + AI 引导/ML Kit 更新（main）
 > 真机测试：B 的手机（荣耀 X50i+ / Android 14）  
 > 基线提交：`484d955`  
 > 适用平台：Android 真机 / Flutter
@@ -42,6 +42,12 @@ client/
 │   ├── local_mock.dart           三组离线场景
 │   ├── camera/
 │   │   └── camera_preview_page.dart
+│   ├── guidance/              分步引导/方案/偏好
+│   │   ├── guidance_engine.dart
+│   │   ├── composition_templates.dart
+│   │   ├── guidance_overlay.dart
+│   │   ├── preference_dialog.dart
+│   │   └── preference_store.dart
 │   ├── native/
 │   │   └── camera_bridge.dart    Flutter MethodChannel / EventChannel
 │   └── domain/
@@ -93,6 +99,7 @@ git pull
 
 ```text
 ad2410e feat(android): add three-aspect viewport and W02.3 metadata
+（main 最新还包含 AI 引导、ML Kit 与偏好对话）
 ```
 
 ### 3.2 确认包名
@@ -174,9 +181,13 @@ dependencies {
     implementation "androidx.camera:camera-lifecycle:1.4.1"
     implementation "androidx.camera:camera-view:1.4.1"
     implementation "androidx.exifinterface:exifinterface:1.3.7"
+    implementation "com.google.mlkit:face-detection:16.1.7"
     testImplementation "junit:junit:4.13.2"
 }
 ```
+
+> `com.google.mlkit:face-detection:16.1.7` 是分步引导的人脸检测依赖；
+> 不加会在 `FaceSubjectDetector.kt` 编译失败。
 
 ### 3.6 合入 MainActivity
 
@@ -213,6 +224,7 @@ override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
 ```yaml
 dependencies:
   permission_handler: ^11.3.1
+  shared_preferences: ^2.3.2
 
 flutter:
   assets:
@@ -401,6 +413,23 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 当前仍待 B 真机：cropRect 是否与 ImageCapture 输出一致、前摄是否只镜像一次、
 `isFocusSuccessful` 和 12 组误差。不能把 UI 切了 1:1 当成已校准。
 
+### 4.9 AI 引导 v1（人像）
+
+新增：
+
+- `vision/FaceSubjectDetector.kt`：ML Kit 人脸框 + 眼睛关键点；
+- `FrameAnalyzer` 的 `subjects` 事件；
+- Flutter `lib/guidance/`：分步状态机、三套方案、原因提示、
+  倒计时自动拍、拍后两问偏好、本地 `shared_preferences`。
+
+A 需要加 Gradle 依赖：
+
+```groovy
+implementation "com.google.mlkit:face-detection:16.1.7"
+```
+
+当前只做人脸，不做风景/美食/全身姿态；自动拍和坐标仍需真机调参。
+
 ## 5. 12 周手册完成度
 
 | 周 | 内容 | 当前状态 |
@@ -413,7 +442,7 @@ start 会返回 `viewSizePx`、`contentRect`、`cropRect`、`rotationDegrees`、
 | 6 | 生命周期、断网、干净安装 | 部分完成，待真机 |
 | 7 | 姿势模板 | 角度/可见度基线完成 |
 | 8 | 多人跟踪 | IoU 跟踪基线完成 |
-| 9 | 光影判断、自动抓拍 | 光线规则 + ShutterGate 完成；倒计时未接 |
+| 9 | 光影判断、自动抓拍 | 光线规则 + ShutterGate + 倒计时已接；待真机 |
 | 10 | 性能测量 | 待真机 |
 | 11 | 误判回归 | 待真机样本 |
 | 12 | release APK、签名、哈希 | 待 A 的 keystore 和 Flutter 环境 |
@@ -559,6 +588,8 @@ client/android/W02_3_CALIBRATION.md
 - [CameraController.kt](android/app/src/main/kotlin/com/guangji/photoguide/camera/CameraController.kt)
 - [CompositionScorer.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/CompositionScorer.kt)
 - [CoordinateMapper.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/CoordinateMapper.kt)
+- [FaceSubjectDetector.kt](android/app/src/main/kotlin/com/guangji/photoguide/vision/FaceSubjectDetector.kt)
+- [GuidanceEngine](lib/guidance/guidance_engine.dart)
 - [ruler.svg](assets/ruler.svg)
 - [RulerPainter](lib/camera/ruler_overlay.dart)
 - [Flutter CameraBridge](lib/native/camera_bridge.dart)

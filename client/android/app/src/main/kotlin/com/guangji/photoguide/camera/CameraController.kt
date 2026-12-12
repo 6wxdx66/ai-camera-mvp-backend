@@ -17,6 +17,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
+import com.guangji.photoguide.vision.FaceSubjectDetector
 import android.util.Rational
 import java.io.File
 import java.util.UUID
@@ -49,6 +50,7 @@ class CameraController(
     private var imageAnalysis: ImageAnalysis? = null
     private var analysisExecutor: ExecutorService? = null
     private var previewView: PreviewView? = null
+    private var subjectDetector: FaceSubjectDetector? = null
     private var sessionId: String? = null
     private var currentConfig = CameraStartConfig()
     private var resolvedRotation: Int = Surface.ROTATION_0
@@ -101,7 +103,19 @@ class CameraController(
 
                     val executor = Executors.newSingleThreadExecutor()
                     analysisExecutor = executor
-                    analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
+                    val detector = try {
+                        FaceSubjectDetector()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    subjectDetector = detector
+                    analysis.setAnalyzer(
+                        executor,
+                        FrameAnalyzer(
+                            detector = detector,
+                            mirrorHorizontally = config.lens == "front",
+                        ) { event -> onFrame(event) },
+                    )
 
                     val viewPort = ViewPort.Builder(
                         aspectRatioRational(config.aspectRatio),
@@ -295,6 +309,8 @@ class CameraController(
     private fun stopInternal() {
         provider?.unbindAll()
         imageAnalysis?.clearAnalyzer()
+        subjectDetector?.close()
+        subjectDetector = null
         analysisExecutor?.shutdown()
         analysisExecutor = null
         imageCapture = null

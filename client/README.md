@@ -41,11 +41,17 @@ flutter pub get
 
 - `lib/camera/`
 - `lib/native/`
+- `lib/guidance/`
 - `assets/`
 - `android/app/src/main/kotlin/com/guangji/photoguide/`
 
 并按 [`android/README.md`](android/README.md) 配置 Gradle 依赖、Manifest
 权限和 MainActivity。没接原生层时，App 仍可用系统相机/相册完成离线 Mock 流程。
+
+CameraX 预览页默认带分步引导：检测人脸 → 距离 → 机位高度 → 对齐虚线，
+底部可切 3 套构图方案；稳定后倒计时自动拍，拍完问 2 个偏好问题。
+引导依赖 ML Kit 人脸检测和 `shared_preferences`，Gradle 需加
+`com.google.mlkit:face-detection:16.1.7`。
 
 CameraX 预览页底部有 4:3 / 1:1 / 16:9 三个画幅切换按钮，切换会停止旧会话、
 清空选点框并用新的 ViewPort 重绑。右上角网格按钮会打开 `assets/ruler.svg`
@@ -230,5 +236,5 @@ multipart form：
 ## 现在没做的
 
 - 没有登录和历史记录，每次打开都是新的。
-- 没有实时预览，是拍完再分析。
+- 实时引导只做人脸；风景/美食场景模型和姿势骨架还没接。
 - 没有美颜、修图、穿搭，这些按计划书放在后续。

@@ -18,7 +18,7 @@ android/app/src/main/kotlin/com/guangji/photoguide/
 │   ├── CameraController.kt    CameraX 预览、拍照、控制
 │   ├── CameraPreviewView.kt   AndroidView 预览
 │   ├── CaptureStore.kt        原片临时文件 + 原子提交
-│   ├── FrameAnalyzer.kt       最新帧亮度/对比度
+│   ├── FrameAnalyzer.kt       亮度/对比度 + ML Kit 人脸 subjects
 │   └── CameraModels.kt
 ├── render/
 │   ├── FilterRecipe.kt
@@ -26,6 +26,7 @@ android/app/src/main/kotlin/com/guangji/photoguide/
 ├── vision/
 │   ├── CompositionScorer.kt   构图评分公式
 │   ├── CoordinateMapper.kt    预览/裁切/旋转/镜像 -> 标准坐标
+│   ├── FaceSubjectDetector.kt  ML Kit 人脸检测 -> subjects
 │   ├── LightingJudge.kt       逆光/侧光/顶光
 │   ├── SubjectTracker.kt      多人 IoU 跟踪
 │   ├── PoseEvaluator.kt       肩肘腕角度
@@ -67,6 +68,7 @@ dependencies {
     implementation "androidx.camera:camera-lifecycle:1.4.1"
     implementation "androidx.camera:camera-view:1.4.1"
     implementation "androidx.exifinterface:exifinterface:1.3.7"
+    implementation "com.google.mlkit:face-detection:16.1.7"
     testImplementation "junit:junit:4.13.2"
 }
 ```
@@ -77,6 +79,7 @@ dependencies {
 
 ```yaml
 permission_handler: ^11.3.1
+shared_preferences: ^2.3.2
 
 flutter:
   assets:
@@ -118,10 +121,21 @@ flutter run
 | 6 | 生命周期、断网、干净安装 | 部分完成，需真机验证 |
 | 7 | 姿势模板 | 角度/可见度基线完成 |
 | 8 | 多人跟踪 | IoU 跟踪基线完成 |
-| 9 | 光影判断、快门资格 | 规则与 ShutterGate 完成；自动倒计时待接 |
+| 9 | 光影判断、快门资格 | 规则 + ShutterGate + 倒计时自动拍已接；待真机 |
 | 10 | 性能测量 | 待真机 |
 | 11 | 误判回归 | 待真机样本 |
 | 12 | release 签名与 APK | 待 A 的 keystore 和 Flutter 环境 |
+
+## AI 引导 v1（人像）
+
+- `FaceSubjectDetector.kt` 用 ML Kit 人脸检测，`FrameAnalyzer` 把
+  `subjects`（归一化框 + 眼睛点）发到 Flutter。
+- Flutter `lib/guidance/` 做分步状态机、三套方案、原因提示、
+  倒计时自动拍和拍后两问偏好。
+- Gradle 必须加 `com.google.mlkit:face-detection:16.1.7`；
+  没有它 `FaceSubjectDetector` 编译不过。
+- 当前只做人脸，不做风景/美食/全身姿态；人脸框会扩成“上半身近似框”，
+  扩框系数和检测坐标需真机调参。
 
 ## W02.3 三画幅校准
 
@@ -170,6 +184,6 @@ build/app/outputs/flutter-apk/app-release.apk
 
 - 没有把 TFLite 模型二进制放进仓库，模型许可和校验值需要 A 提供。
 - `PhotoRenderer` 目前是 CPU 色彩矩阵基线，不是 GPU LUT。
-- 自动抓拍只实现了 `ShutterGate` 资格判断，倒计时和自动 capture 还需接线。
+- 自动抓拍已接倒计时和 capture，但阈值、防误触和性能仍需真机调参。
 - 相机坐标到 Flutter 显示坐标的横竖屏映射需要真机标定。
 - 未在本机执行 Android 构建：这台电脑没有 Flutter/Android SDK。

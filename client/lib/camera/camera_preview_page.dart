@@ -4,13 +4,18 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../guidance/guidance_engine.dart';
+import '../guidance/guidance_models.dart';
+import '../guidance/guidance_overlay.dart';
+import '../guidance/preference_dialog.dart';
+import '../guidance/preference_store.dart';
 import '../native/camera_bridge.dart';
 import 'ruler_overlay.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
-/// 支持 4:3 / 1:1 / 16:9，预览容器与原生 ViewPort 同步调整。
-/// 拍照成功后把应用私有目录里的 JPEG 路径 pop 回首页。
+/// 支持 4:3 / 1:1 / 16:9、前后摄、分步引导、方案切换、
+/// 达标倒计时自动抓拍和拍后偏好对话。
 class CameraPreviewPage extends StatefulWidget {
   const CameraPreviewPage({super.key});
 
@@ -21,24 +26,39 @@ class CameraPreviewPage extends StatefulWidget {
 class _CameraPreviewPageState extends State<CameraPreviewPage> {
   static const _ratios = <String>['4:3', '1:1', '16:9'];
 
+  final GuidanceEngine _guidance = GuidanceEngine();
+  final PreferenceStore _preferences = PreferenceStore();
+
   bool _permissionGranted = false;
   bool _starting = true;
   bool _capturing = false;
   bool _started = false;
   bool _restarting = false;
   bool _showRuler = false;
+  bool _guidanceEnabled = true;
   bool? _focusSuccessful;
   String _aspectRatio = '4:3';
+  String _lens = 'back';
   String? _error;
   Offset? _tapNormalized;
   Orientation? _lastOrientation;
+  PreferenceProfile _profile = const PreferenceProfile();
+  GuidanceFrame? _guided;
+  int? _countdown;
+  Timer? _countdownTimer;
   Map<String, dynamic> _latest = <String, dynamic>{};
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
 
   @override
   void initState() {
     super.initState();
+    _loadPreferences();
     _requestPermission();
+  }
+
+  Future<void> _loadPreferences() async {
+    final profile = await _preferences.load();
+    if (mounted) setState(() => _profile = profile);
   }
 
   @override
@@ -49,6 +69,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
         _lastOrientation != orientation &&
         _started) {
       _tapNormalized = null;
+      _guided = null;
+      _cancelCountdown(notify: false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _restartCamera();
       });
@@ -76,7 +98,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     _eventSubscription?.cancel();
     try {
       final capabilities = await CameraBridge.start(
-        lens: 'back',
+        lens: _lens,
         aspectRatio: _aspectRatio,
       );
       if (!mounted) return;
@@ -84,9 +106,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
         _starting = false;
         _latest = capabilities;
       });
-      _eventSubscription = CameraBridge.events.listen((event) {
-        if (mounted) setState(() => _latest = event);
-      });
+      _eventSubscription = CameraBridge.events.listen(_onCameraEvent);
     } catch (error) {
       _started = false;
       if (!mounted) return;
@@ -97,13 +117,74 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     }
   }
 
+  void _onCameraEvent(Map<String, dynamic> event) {
+    if (!mounted) return;
+    final subjects = SubjectBox.parseList(event['subjects']);
+    final guided = _guidance.evaluate(
+      subjects: subjects,
+      profile: _profile,
+      manual: !_guidanceEnabled,
+    );
+    setState(() {
+      _latest = event;
+      _guided = guided;
+    });
+    _syncAutoCapture(guided);
+  }
+
+  void _syncAutoCapture(GuidanceFrame guided) {
+    if (!_guidanceEnabled ||
+        _capturing ||
+        !guided.autoReady ||
+        _countdown != null) {
+      if (_countdown != null && !guided.autoReady) {
+        _cancelCountdown();
+      }
+      return;
+    }
+    _startCountdown();
+  }
+
+  void _startCountdown() {
+    _countdownTimer?.cancel();
+    setState(() => _countdown = 3);
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final current = _countdown ?? 0;
+      if (current <= 1) {
+        timer.cancel();
+        _countdownTimer = null;
+        setState(() => _countdown = 0);
+        _capture(auto: true);
+      } else {
+        setState(() => _countdown = current - 1);
+      }
+    });
+  }
+
+  void _cancelCountdown({bool notify = true}) {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (_countdown == null) return;
+    if (notify && mounted) {
+      setState(() => _countdown = null);
+    } else {
+      _countdown = null;
+    }
+  }
+
   Future<void> _restartCamera() async {
     if (_restarting) return;
     _restarting = true;
+    _cancelCountdown();
     setState(() {
       _starting = true;
       _tapNormalized = null;
       _focusSuccessful = null;
+      _guided = null;
     });
     _eventSubscription?.cancel();
     _eventSubscription = null;
@@ -133,14 +214,54 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
       _aspectRatio = ratio;
       _tapNormalized = null;
       _focusSuccessful = null;
+      _guided = null;
     });
     if (_started) {
       await _restartCamera();
     }
   }
 
-  Future<void> _capture() async {
+  Future<void> _toggleLens() async {
+    if (_restarting) return;
+    setState(() {
+      _lens = _lens == 'back' ? 'front' : 'back';
+      _tapNormalized = null;
+      _guided = null;
+    });
+    if (_started) await _restartCamera();
+  }
+
+  void _toggleGuidance() {
+    final next = !_guidanceEnabled;
+    if (!next) _cancelCountdown();
+    setState(() {
+      _guidanceEnabled = next;
+      if (!next) _guided = null;
+    });
+    if (next && _latest.isNotEmpty) {
+      _onCameraEvent(_latest);
+    }
+  }
+
+  void _selectScheme(String id) {
+    _guidance.selectScheme(id);
+    final subjects = SubjectBox.parseList(_latest['subjects']);
+    final guided = _guidance.evaluate(
+      subjects: subjects,
+      profile: _profile,
+      manual: !_guidanceEnabled,
+    );
+    setState(() => _guided = guided);
+    _syncAutoCapture(guided);
+  }
+
+  Future<void> _capture({bool auto = false}) async {
     if (_capturing) return;
+    if (auto && !(_guided?.autoReady ?? false)) {
+      _cancelCountdown();
+      return;
+    }
+    _cancelCountdown();
     setState(() => _capturing = true);
     try {
       final requestId = 'req_${DateTime.now().millisecondsSinceEpoch}';
@@ -151,6 +272,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
       if (path == null || path.isEmpty) {
         throw StateError('没有拿到照片路径');
       }
+      await _maybeAskPreference();
+      if (!mounted) return;
       Navigator.of(context).pop(path);
     } catch (error) {
       if (!mounted) return;
@@ -161,8 +284,25 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     }
   }
 
+  Future<void> _maybeAskPreference() async {
+    if (!_profile.askAfterCapture) return;
+    await _editPreferences();
+  }
+
+  Future<void> _editPreferences() async {
+    final updated = await showPreferenceDialog(
+      context,
+      _profile,
+      reason: _guided?.reason,
+    );
+    if (updated == null) return;
+    await _preferences.save(updated);
+    if (mounted) setState(() => _profile = updated);
+  }
+
   @override
   void dispose() {
+    _cancelCountdown(notify: false);
     _eventSubscription?.cancel();
     if (_started) {
       CameraBridge.stop();
@@ -179,6 +319,21 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         actions: [
+          IconButton(
+            tooltip: _guidanceEnabled ? '关闭引导' : '打开引导',
+            icon: Icon(_guidanceEnabled ? Icons.auto_awesome : Icons.auto_awesome_outlined),
+            onPressed: _toggleGuidance,
+          ),
+          IconButton(
+            tooltip: '切换前后摄',
+            icon: const Icon(Icons.cameraswitch),
+            onPressed: _restarting ? null : _toggleLens,
+          ),
+          IconButton(
+            tooltip: '偏好',
+            icon: const Icon(Icons.tune),
+            onPressed: _editPreferences,
+          ),
           IconButton(
             tooltip: _showRuler ? '关闭标尺' : '打开标尺',
             icon: Icon(_showRuler ? Icons.grid_on : Icons.grid_off),
@@ -292,6 +447,15 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
             },
           ),
         ),
+        if (_guidanceEnabled && _guided != null)
+          Positioned.fill(
+            child: GuidanceOverlay(
+              frame: _guided!,
+              countdown: _countdown,
+              onScheme: _selectScheme,
+              onSkip: _toggleGuidance,
+            ),
+          ),
         Positioned(
           top: 12,
           left: 12,
@@ -373,14 +537,15 @@ class _CameraPreviewPageState extends State<CameraPreviewPage> {
     final focusText = _focusSuccessful == null
         ? ''
         : ' · AF ${_focusSuccessful! ? '✓' : '×'}';
+    final lensText = _lens == 'back' ? '后摄' : '前摄';
     final text = _starting
         ? '正在启动相机…'
-        : '亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}'
+        : '$lensText · 亮度 ${brightness ?? '--'} · 场景 ${scene ?? 'unknown'}'
             ' · $_aspectRatio$focusText$tapText';
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.55),
+        color: Colors.black.withAlpha(140),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(
