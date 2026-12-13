@@ -27,15 +27,29 @@ class WorkStore {
     }
     final returnedId = result['requestId'] as String? ?? requestId;
     if (returnedId != requestId) throw StateError('拍照请求不匹配');
+    final context = result['captureContext'] as Map?;
+    if (context != null) {
+      for (final key in ['sessionId', 'lens', 'aspectRatio']) {
+        if (context[key] != null &&
+            result[key] != null &&
+            context[key] != result[key]) {
+          throw StateError('拍照配置已变化：$key，请重新拍摄');
+        }
+      }
+    }
     final path = result['path'] as String?;
     if (path == null || path.isEmpty) throw StateError('没有拿到照片路径');
-    final operation = _pending.then((_) => _save(returnedId, File(path), result));
+    final stable =
+        (jsonDecode(jsonEncode(result)) as Map).cast<String, dynamic>();
+    final operation =
+        _pending.then((_) => _save(returnedId, File(path), stable));
     _pending =
         operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     return operation;
   }
 
-  Future<SavedWork> _save(String requestId, File source, Map<String, dynamic> metadata) async {
+  Future<SavedWork> _save(
+      String requestId, File source, Map<String, dynamic> metadata) async {
     if (requestId.isEmpty) throw ArgumentError('requestId is required');
     final root = await directory();
     await root.create(recursive: true);
@@ -63,14 +77,16 @@ class WorkStore {
         }),
         flush: true);
     await pending.rename(record.path);
-    return SavedWork(requestId, original.path, {...metadata, 'requestId': requestId});
+    return SavedWork(
+        requestId, original.path, {...metadata, 'requestId': requestId});
   }
 
   Future<SavedWork> _read(File record) async {
     final json =
         jsonDecode(await record.readAsString()) as Map<String, dynamic>;
     return SavedWork(
-        json['requestId'] as String, '${record.parent.path}/${json['file']}',
+        json['requestId'] as String,
+        '${record.parent.path}/${json['file']}',
         (json['metadata'] as Map?)?.cast<String, dynamic>());
   }
 

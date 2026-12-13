@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
@@ -43,7 +43,8 @@ class PhotoGuideApp extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFFF7F6F2),
       ),
       home: defaultTargetPlatform == TargetPlatform.android && !kIsWeb
-          ? CameraPreviewPage(returnPhoto: false, analysisBuilder: (_) => const HomePage())
+          ? CameraPreviewPage(
+              returnPhoto: false, analysisBuilder: (_) => const HomePage())
           : const HomePage(),
     );
   }
@@ -142,14 +143,16 @@ class _HomePageState extends State<HomePage> {
       final works = await WorkStore.instance.load();
       if (!mounted) return;
       if (works.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('还没有已保存作品')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('还没有已保存作品')));
         return;
       }
-      await Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => WorkReviewPage(work: works.first)));
+      await Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => WorkReviewPage(work: works.first)));
     } catch (error) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('读取作品失败：$error')));
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('读取作品失败：$error')));
     }
   }
 
@@ -217,7 +220,8 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, controller.text.trim()),
             child: const Text('保存'),
@@ -228,7 +232,8 @@ class _HomePageState extends State<HomePage> {
 
     if (value == null || value.isEmpty) return;
     setState(() {
-      apiBase = value.endsWith('/') ? value.substring(0, value.length - 1) : value;
+      apiBase =
+          value.endsWith('/') ? value.substring(0, value.length - 1) : value;
       _beforeResult = null;
       _afterResult = null;
       _compare = null;
@@ -270,9 +275,11 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
           const SizedBox(height: 12),
-          _photoCard(title: '调整前', file: _before, result: _beforeResult, after: false),
+          _photoCard(
+              title: '调整前', file: _before, result: _beforeResult, after: false),
           const SizedBox(height: 16),
-          _photoCard(title: '调整后', file: _after, result: _afterResult, after: true),
+          _photoCard(
+              title: '调整后', file: _after, result: _afterResult, after: true),
           const SizedBox(height: 16),
           if (_before != null && _after != null)
             FilledButton.icon(
@@ -319,7 +326,8 @@ class _HomePageState extends State<HomePage> {
               children: [
                 Text(
                   title,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w600),
                 ),
                 const Spacer(),
                 if (result != null) _scoreChip(result.score),
@@ -364,7 +372,9 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.tonalIcon(
-                    onPressed: (_loading || file == null) ? null : () => _analyze(after),
+                    onPressed: (_loading || file == null)
+                        ? null
+                        : () => _analyze(after),
                     icon: const Icon(Icons.search, size: 18),
                     label: const Text('分析'),
                   ),
@@ -377,9 +387,8 @@ class _HomePageState extends State<HomePage> {
                 child: SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: _loading
-                        ? null
-                        : () => _captureWithCameraX(after),
+                    onPressed:
+                        _loading ? null : () => _captureWithCameraX(after),
                     icon: const Icon(Icons.camera_alt_outlined, size: 18),
                     label: const Text('CameraX 实拍（原生）'),
                   ),
@@ -426,7 +435,8 @@ class _HomePageState extends State<HomePage> {
             children: [
               Icon(Icons.image_outlined, size: 38, color: Colors.black26),
               SizedBox(height: 8),
-              Text('还没有照片', style: TextStyle(fontSize: 13, color: Colors.black38)),
+              Text('还没有照片',
+                  style: TextStyle(fontSize: 13, color: Colors.black38)),
             ],
           ),
         ),
@@ -443,12 +453,13 @@ class _HomePageState extends State<HomePage> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
+        color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(
         '$score 分',
-        style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
+        style:
+            TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
       ),
     );
   }
@@ -469,7 +480,8 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: Text.rich(
               TextSpan(
-                style: const TextStyle(fontSize: 13, color: Colors.black87, height: 1.45),
+                style: const TextStyle(
+                    fontSize: 13, color: Colors.black87, height: 1.45),
                 children: [
                   TextSpan(
                     text: '${issue.title}：',
@@ -595,10 +607,12 @@ class _HomePageState extends State<HomePage> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.check_circle, size: 16, color: Colors.green),
+                    const Icon(Icons.check_circle,
+                        size: 16, color: Colors.green),
                     const SizedBox(width: 6),
                     Expanded(
-                      child: Text(text, style: const TextStyle(fontSize: 13, height: 1.4)),
+                      child: Text(text,
+                          style: const TextStyle(fontSize: 13, height: 1.4)),
                     ),
                   ],
                 ),
@@ -636,7 +650,8 @@ class _HomePageState extends State<HomePage> {
           Expanded(
             child: Text(
               message,
-              style: const TextStyle(fontSize: 13, color: Colors.redAccent, height: 1.4),
+              style: const TextStyle(
+                  fontSize: 13, color: Colors.redAccent, height: 1.4),
             ),
           ),
         ],
@@ -654,9 +669,10 @@ class PhotoWithOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final result = this.result;
-    final aspect = (result == null || result.imageWidth <= 0 || result.imageHeight <= 0)
-        ? 3 / 4
-        : result.imageWidth / result.imageHeight;
+    final aspect =
+        (result == null || result.imageWidth <= 0 || result.imageHeight <= 0)
+            ? 3 / 4
+            : result.imageWidth / result.imageHeight;
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(12),
@@ -666,8 +682,7 @@ class PhotoWithOverlay extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             Image.file(file, fit: BoxFit.cover),
-            if (result != null)
-              CustomPaint(painter: _OverlayPainter(result)),
+            if (result != null) CustomPaint(painter: _OverlayPainter(result)),
           ],
         ),
       ),
@@ -902,7 +917,8 @@ class Api {
     return CompareResult.fromJson(data);
   }
 
-  static Future<Map<String, dynamic>> _send(http.MultipartRequest request) async {
+  static Future<Map<String, dynamic>> _send(
+      http.MultipartRequest request) async {
     final streamed = await request.send().timeout(const Duration(seconds: 45));
     final response = await http.Response.fromStream(streamed);
     final body = utf8.decode(response.bodyBytes);

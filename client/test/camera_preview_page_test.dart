@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/camera/camera_preview_page.dart';
 import 'package:photo_app/main.dart';
 import 'package:photo_app/works/work_store.dart';
 import 'dart:io';
+import 'dart:async';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,10 +18,12 @@ void main() {
   var stops = 0;
   var listens = 0;
   var cancels = 0;
+  Completer<Map<String, dynamic>>? captureGate;
   final focusCalls = <Map<dynamic, dynamic>>[];
 
   setUp(() {
     granted = false;
+    captureGate = null;
     focusCalls.clear();
     failStart = false;
     starts = stops = listens = cancels = 0;
@@ -33,6 +36,11 @@ void main() {
     messenger.setMockMethodCallHandler(SystemChannels.platform_views,
         (call) async {
       if (call.method == 'create') return 1;
+      if (call.method == 'resize')
+        return {
+          'width': call.arguments['width'],
+          'height': call.arguments['height']
+        };
       return null;
     });
     messenger.setMockMethodCallHandler(camera, (call) async {
@@ -47,8 +55,10 @@ void main() {
         return {'sessionId': 'test-$starts'};
       }
       if (call.method == 'stop') stops++;
-      if (call.method == 'capture')
+      if (call.method == 'capture') {
+        if (captureGate != null) return captureGate!.future;
         return {'path': File('test/fixtures/capture.jpg').absolute.path};
+      }
       return null;
     });
     messenger.setMockMethodCallHandler(
@@ -59,6 +69,75 @@ void main() {
     });
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  testWidgets('three aspect selections rebind the same preview content area', (tester) async {
+    granted = true;
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i=0;i<5;i++) { await tester.pump(); }
+    for (final ratio in ['4:3','1:1','16:9']) {
+      final rect=tester.getRect(find.byKey(const ValueKey('preview-focus-surface')));
+      final expected=ratio=='1:1' ? 1.0 : ratio=='4:3' ? 4/3 : 16/9;
+      expect(rect.width/rect.height, closeTo(expected,0.001));
+      if (ratio!='16:9') {
+        await tester.runAsync(() async {
+          await tester.tap(find.text(ratio));
+          await Future<void>.delayed(const Duration(milliseconds:30));
+        });
+        for(var i=0;i<8;i++) {
+          await tester.pump();
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds:20)));
+        }
+      }
+    }
+    expect(starts,3);
+    await tester.pumpWidget(const SizedBox()); await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+      'rotation during capture preserves shutter context and queues rebind',
+      (tester) async {
+    granted = true;
+    final root = Directory('D:/DevTemp').createTempSync('r1-rotation-');
+    final store = WorkStore(() async => root);
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+        home: CameraPreviewPage(returnPhoto: false, workStore: store)));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    final surface =
+        tester.getRect(find.byKey(const ValueKey('preview-focus-surface')));
+    await tester.tapAt(surface.center);
+    await tester.pump();
+    captureGate = Completer<Map<String, dynamic>>();
+    await tester.tap(find.byTooltip('拍照'));
+    await tester.pump();
+    tester.view.physicalSize = const Size(800, 400);
+    await tester.pump();
+    await tester.runAsync(() async {
+      captureGate!
+          .complete({'path': File('test/fixtures/capture.jpg').absolute.path});
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    });
+    for (var i = 0; i < 15; i++) {
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+    }
+    await tester.runAsync(() async {
+      final record = (await store.load()).single;
+      expect(record.metadata!['captureContext']['orientation'], 'portrait');
+      expect(record.metadata!['calibrationTaps'], hasLength(1));
+    });
+    expect(starts, greaterThanOrEqualTo(2));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    root.deleteSync(recursive: true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('Android default opens camera', (tester) async {
     granted = true;
@@ -166,7 +245,8 @@ void main() {
     tester.binding.handleMetricsChanged();
     await tester.pump();
     expect(find.byKey(const ValueKey('focus-selection')), findsNothing);
-    await tester.tapAt(rect.topLeft + Offset(rect.width * .5, rect.height * .25));
+    await tester
+        .tapAt(rect.topLeft + Offset(rect.width * .5, rect.height * .25));
     await tester.pump();
     expect(focusCalls, hasLength(3));
     await tester.tap(find.byTooltip('无闪光灯'));
@@ -199,6 +279,11 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.pump();
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+    }
     expect(find.byType(AndroidView), findsOneWidget);
     expect(starts, 1);
     expect(find.textContaining('已就绪'), findsNothing);
@@ -248,4 +333,3 @@ void main() {
     await tester.pump();
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
-

@@ -12,6 +12,8 @@ client/.dart_tool/
 client/build/
 *.apk
 *.aab
+client/calibration/builds/*.log
+client/calibration/r1-evidence/
 client/.flutter-plugins
 client/.flutter-plugins-dependencies
 client/android/.gradle/

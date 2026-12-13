@@ -505,3 +505,28 @@ W02.3 电脑端校准材料见 calibration/W02_3.md；第 2 周结论等待 B �
 手机操作：右侧画幅按钮循环 4:3→1:1→16:9；切镜在右下。debug 右侧复制图标复制点按数据，依次点 A/B/TL/TR/BL/BR；数据含预览本地逻辑像素、归一化坐标、DPR、镜头、画幅、方向。每张照片 metadata 含截至拍摄时的点按快照。缩略图打开原图，右上“复制本次拍摄数据”复制与该 requestId 对应的 JSON；旧记录缺数据时只提示、不影响回看。
 保留 B 原生 metadata 原值（含 normalized_capture）；cropRect=(0,0,1,1)、镜像标志和矩阵是 B 的实现约定，不作为12组实测结论。B 当前 JPEG→预览矩阵未显式含前摄镜像项，需真机按约定核对。JSON missingFields 标注未返回项；不会补造原生数据。
 标尺：client/assets/ruler.svg；回填表：client/android/W02_3_CALIBRATION.md。12组等待 B 真机回传，第2周结论不提前更新。
+
+
+## 2026-12-12 W02.3 后摄首轮回传（荣耀 X50i+ / Android 14）
+
+B 提供 6 组记录，其中 4 份独立拍摄数据，当前 0 组可判定达到短边误差 ≤3%。前摄 6 组按团队安排暂缓。
+
+| 后摄组合 | 首轮证据与处理 |
+| --- | --- |
+| 4:3 竖屏 | G1，预览 1080×1440，回传 JPEG 3000×2250，EXIF 方向 0。复核竖拍成片边界及方向。 |
+| 4:3 横屏 | G2，有独立拍摄记录，缺少独立定位的标尺参考点。 |
+| 1:1 竖屏 | G3 数据与 G2 相同，缺独立样本。 |
+| 1:1 横屏 | G4，来源尺寸 4000×3000，成片 3000×3000。需解释来源坐标至裁后成片的映射。 |
+| 16:9 竖屏 | G5，预览 1080×1920，回传 JPEG 3000×1688，EXIF 方向 0。与 G1 一起复核。 |
+| 16:9 横屏 | G6 点按为横屏，但拍摄数据与 G5 同一 requestId，缺同次拍摄配对证据。 |
+
+normalized_capture 的全幅矩形描述裁后图像，来源裁切仍待验证。标尺只占取景画面一部分，以截图内实际标记中心为参照，统一到有效预览像素后计算误差。区分显示旋转与 JPEG 方向，保留原始 EXIF。复核顺序为后摄 4:3 竖屏单组验证，再补其余后摄组合；前摄另行安排。
+
+## 2026-12-13 W02.3-R1 后摄画幅与坐标修复（电脑端完成，待 B）
+保留此前后摄首轮回传原文。已读取两份 D:/QQFiles Word 反馈并检查内嵌截图。G1/G5 竖屏视图与横向JPEG比例冲突属实；G3/G2、G6/G5重复属实，重复由旧记录复制还是运行时链路导致尚无法从附件证明。
+修复：ViewPort 使用实际 PreviewView 宽高并与三用例统一 targetRotation；原始EXIF0保留unknown；metadata增加快门时ResolutionInfo来源crop与坐标空间，矩阵明确原始/转正JPEG输入，来源比例不一致时拒绝构造来源矩阵。请求号改微秒+96位随机；快门冻结上下文和点按，记录与native会话/配置不一致不入库；旋转/切换期间排队重绑。debug回看显示画幅、快门方向、requestId并一次复制完整校准JSON。
+完整修复说明和手机步骤：calibration/W02_3_R1.md。
+Flutter pub get成功；Flutter 13项测试通过；原生CaptureGeometryTest 4项通过；flutter analyze=No issues found（原8条弃用通过官方material_ui和withValues迁移解决）；debug APK成功，v2 Android Debug签名通过。
+新包：calibration/builds/w023-r1-debug.apk，SHA256 A32F0FE31DFD270880E4E5A8B1EE71E8B202F8BDB875A46DCF12736534E04D35。旧 w023-ad2410e-debug.apk 保留。
+日志：w023-r1-pub/test/analyze/build/native-tests/signature/package.log，均位于calibration/builds。
+B：先后摄4:3竖屏单组，再补后摄其余5组；用截图里的实际标记中心作为独立参考，不能套用整幅归一化A/B。每组新拍一张，回看核对画幅、方向和requestId，复制JSON并附预览与回看截图。0组改为通过；前摄六组暂缓、功能保留。实际JPEG方向、EXIF0像素意义、真实来源crop与成片内容及3%误差仍待B真机；不进入W03。

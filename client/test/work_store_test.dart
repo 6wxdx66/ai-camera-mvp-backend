@@ -1,26 +1,44 @@
 import 'dart:io';
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/works/work_store.dart';
 import 'package:photo_app/works/work_review_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('two JPEG records retain their own native metadata after reload', () async {
+  test('native session/config mismatch cannot add a work', () async {
+    final root = await Directory('D:/DevTemp').createTemp('r1-mismatch-');
+    final store = WorkStore(() async => root);
+    await expectLater(store.capture('r1-fixed', () async => {
+      'requestId':'r1-fixed','path':File('test/fixtures/capture.jpg').absolute.path,
+      'sessionId':'new-session','captureContext':{'sessionId':'old-session'},
+    }), throwsStateError);
+    expect(await store.load(), isEmpty);
+    await root.delete(recursive:true);
+  });
+  test('two JPEG records retain their own native metadata after reload',
+      () async {
     final root = await Directory('D:/DevTemp').createTemp('w023-metadata-');
     final store = WorkStore(() async => root);
     final path = File('test/fixtures/capture.jpg').absolute.path;
     for (final id in ['first', 'second']) {
-      await store.capture(id, () async => {'requestId': id, 'path': path,
-        'aspectRatio': id == 'first' ? '4:3' : '1:1',
-        'cropSpace': 'normalized_capture', 'jpegToViewMatrix': [1,0,0,0,1,0,0,0,1]});
+      await store.capture(
+          id,
+          () async => {
+                'requestId': id,
+                'path': path,
+                'aspectRatio': id == 'first' ? '4:3' : '1:1',
+                'cropSpace': 'normalized_capture',
+                'jpegToViewMatrix': [1, 0, 0, 0, 1, 0, 0, 0, 1]
+              });
     }
     final records = await WorkStore(() async => root).load();
     expect(records, hasLength(2));
     for (final record in records) {
       expect(record.metadata!['requestId'], record.requestId);
-      expect(record.metadata!['aspectRatio'], record.requestId == 'first' ? '4:3' : '1:1');
+      expect(record.metadata!['aspectRatio'],
+          record.requestId == 'first' ? '4:3' : '1:1');
       expect(record.metadata!['cropSpace'], 'normalized_capture');
       expect(await File(record.path).exists(), isTrue);
     }

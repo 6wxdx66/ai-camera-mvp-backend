@@ -4,13 +4,14 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
 import '../works/work_store.dart';
 import '../works/work_review_page.dart';
 import 'camera_controls.dart';
+import 'capture_request.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
@@ -48,6 +49,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   final List<Map<String, dynamic>> _calibrationTaps = [];
   Orientation? _orientation;
   bool _rebinding = false;
+  bool _rebindPending = false;
 
   @override
   void didChangeDependencies() {
@@ -55,32 +57,70 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     final next = MediaQuery.orientationOf(context);
     if (_orientation != null && _orientation != next) {
       _clearFocus();
-      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _rebind(); });
+      _calibrationTaps.clear();
+      _rebindPending = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _rebind();
+      });
     }
     _orientation = next;
   }
 
   Future<void> _rebind([String? ratio]) async {
-    if (_rebinding || _controlsBusy || _capturing || !_permissionGranted) return;
+    if (_rebinding ||
+        _controlsBusy ||
+        _capturing ||
+        _starting ||
+        _inAnalysis ||
+        !_permissionGranted) {
+      _rebindPending = true;
+      return;
+    }
+    _rebindPending = false;
     _rebinding = true;
     _calibrationTaps.clear();
-    setState(() { _clearFocus(); _starting = true; _started = false;
-      if (ratio != null) _controls.aspectRatio = ratio; });
+    setState(() {
+      _clearFocus();
+      _starting = true;
+      _started = false;
+      if (ratio != null) _controls.aspectRatio = ratio;
+    });
     await _eventSubscription?.cancel();
     _eventSubscription = null;
     try {
       await CameraBridge.stop();
       await WidgetsBinding.instance.endOfFrame;
       if (mounted) await _startCamera();
-    } finally { _rebinding = false; }
+    } finally {
+      _rebinding = false;
+      _drainRebind();
+    }
+  }
+
+  void _drainRebind() {
+    if (!mounted ||
+        !_rebindPending ||
+        _rebinding ||
+        _starting ||
+        _capturing ||
+        _controlsBusy ||
+        _inAnalysis) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _rebind();
+    });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   Future<void> _copyTaps() async {
-    await Clipboard.setData(ClipboardData(text: const JsonEncoder.withIndent('  ').convert({
-      'coordinateSpace': 'PreviewView display coordinates; logical px and normalized; native px derived using DPR',
+    await Clipboard.setData(ClipboardData(
+        text: const JsonEncoder.withIndent('  ').convert({
+      'coordinateSpace':
+          'PreviewView display coordinates; logical px and normalized; native px derived using DPR',
       'taps': _calibrationTaps,
     })));
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('点按坐标已复制：按 A、B、TL、TR、BL、BR 顺序记录')));
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('点按坐标已复制：按 A、B、TL、TR、BL、BR 顺序记录')));
   }
 
   void _clearFocus() {
@@ -92,18 +132,27 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   Future<void> _focusAt(Offset point, Size size) async {
     if (!_started ||
         _starting ||
+        _rebindPending ||
+        _rebinding ||
         _capturing ||
         _controlsBusy ||
         _inAnalysis ||
         _error != null ||
         !size.contains(point)) return;
     final request = ++_focusRequest;
-    _calibrationTaps.add({'sequence': _calibrationTaps.length + 1,
-      'lens': _controls.lens, 'aspectRatio': _controls.aspectRatio,
-      'orientation': _orientation?.name, 'x': point.dx, 'y': point.dy,
-      'viewWidth': size.width, 'viewHeight': size.height,
-      'normalizedX': point.dx / size.width, 'normalizedY': point.dy / size.height,
-      'devicePixelRatio': MediaQuery.devicePixelRatioOf(context)});
+    _calibrationTaps.add({
+      'sequence': _calibrationTaps.length + 1,
+      'lens': _controls.lens,
+      'aspectRatio': _controls.aspectRatio,
+      'orientation': _orientation?.name,
+      'x': point.dx,
+      'y': point.dy,
+      'viewWidth': size.width,
+      'viewHeight': size.height,
+      'normalizedX': point.dx / size.width,
+      'normalizedY': point.dy / size.height,
+      'devicePixelRatio': MediaQuery.devicePixelRatioOf(context)
+    });
     _focusTimer?.cancel();
     setState(() => _focusPoint = point);
     _focusTimer = Timer(const Duration(milliseconds: 1200), () {
@@ -114,7 +163,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       // PreviewView owns crop/rotation/mirroring. Send view-relative coordinates once.
       await CameraBridge.setControls(
           focusX: point.dx / size.width, focusY: point.dy / size.height);
-      // The existing native result is void, not proof of autofocus success.
+      // The selection box indicates the tap only; native AF result is separate.
     } catch (_) {
       if (mounted && request == _focusRequest) {
         ScaffoldMessenger.of(context)
@@ -223,7 +272,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _error = null;
     });
     try {
-      final capabilities = await CameraBridge.start(lens: _controls.lens, aspectRatio: _controls.aspectRatio);
+      final capabilities = await CameraBridge.start(
+          lens: _controls.lens, aspectRatio: _controls.aspectRatio);
       _controls.reset(capabilities);
       if (!mounted) return;
       setState(() {
@@ -241,24 +291,43 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       });
     } finally {
       _endWait();
+      _drainRebind();
     }
   }
 
   Future<void> _capture() async {
-    if (_capturing || _controlsBusy) return;
+    if (!_started ||
+        _starting ||
+        _rebindPending ||
+        _rebinding ||
+        _capturing ||
+        _controlsBusy) return;
     setState(() {
       _expandedControl = null;
       _capturing = true;
     });
     try {
-      final requestId = 'req_${DateTime.now().millisecondsSinceEpoch}';
+      final requestId = CaptureRequest.newId();
+      final snapshot = CaptureRequest.snapshot({
+        'lens': _controls.lens,
+        'aspectRatio': _controls.aspectRatio,
+        'orientation': _orientation?.name,
+        'sessionId': _controls.capabilities['sessionId'],
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+        'calibrationTaps': _calibrationTaps,
+      });
       final work = await (widget.workStore ?? WorkStore.instance)
           .capture(requestId, () async {
-            final result = await CameraBridge.capture(requestId);
-            return {...result, 'calibrationTaps': List<Map<String, dynamic>>.from(_calibrationTaps)};
-          });
+        final result = await CameraBridge.capture(requestId);
+        return {
+          ...result,
+          'captureContext': snapshot,
+          'calibrationTaps': snapshot['calibrationTaps']
+        };
+      });
       final path = work.path;
       if (!mounted) return;
+      _calibrationTaps.clear();
       if (path.isEmpty) {
         throw StateError('没有拿到照片路径');
       }
@@ -278,6 +347,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('拍照失败：${error.toString()}')),
       );
+    } finally {
+      if (mounted && _capturing) setState(() => _capturing = false);
+      _drainRebind();
     }
   }
 
@@ -286,6 +358,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     if (_controlsBusy || _capturing || _starting) return;
     setState(() {
       _clearFocus();
+      if (switching) _calibrationTaps.clear();
       _controlsBusy = true;
     });
     if (switching) _beginWait('正在切换镜头');
@@ -298,11 +371,17 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     } finally {
       if (switching) _endWait();
       if (mounted) setState(() => _controlsBusy = false);
+      _drainRebind();
     }
   }
 
   bool get _controlsEnabled =>
-      !_starting && !_capturing && !_controlsBusy && _error == null;
+      !_starting &&
+      !_rebindPending &&
+      !_rebinding &&
+      !_capturing &&
+      !_controlsBusy &&
+      _error == null;
 
   Widget _compactButton(
           {required Widget child,
@@ -428,44 +507,74 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     return Stack(
       fit: StackFit.expand,
       children: [
-        Center(child: AspectRatio(
-          aspectRatio: _orientation == Orientation.landscape
-            ? (_controls.aspectRatio == '1:1' ? 1 : _controls.aspectRatio == '16:9' ? 16/9 : 4/3)
-            : (_controls.aspectRatio == '1:1' ? 1 : _controls.aspectRatio == '16:9' ? 9/16 : 3/4),
-          child: Stack(fit: StackFit.expand, children: [
-        AndroidView(
-          viewType: 'guangji/camera_preview',
-          onPlatformViewCreated: (_) => _startCamera(),
-        ),
-        Positioned.fill(
-            child: LayoutBuilder(
-                builder: (context, constraints) => GestureDetector(
-                      key: const ValueKey('preview-focus-surface'),
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (details) =>
-                          _focusAt(details.localPosition, constraints.biggest),
-                      child: const SizedBox.expand(),
-                    ))),
-        if (_focusPoint != null)
+        Center(
+            child: AspectRatio(
+                aspectRatio: _orientation == Orientation.landscape
+                    ? (_controls.aspectRatio == '1:1'
+                        ? 1
+                        : _controls.aspectRatio == '16:9'
+                            ? 16 / 9
+                            : 4 / 3)
+                    : (_controls.aspectRatio == '1:1'
+                        ? 1
+                        : _controls.aspectRatio == '16:9'
+                            ? 9 / 16
+                            : 3 / 4),
+                child: Stack(fit: StackFit.expand, children: [
+                  AndroidView(
+                    viewType: 'guangji/camera_preview',
+                    onPlatformViewCreated: (_) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && !_rebinding) _startCamera();
+                      });
+                    },
+                  ),
+                  Positioned.fill(
+                      child: LayoutBuilder(
+                          builder: (context, constraints) => GestureDetector(
+                                key: const ValueKey('preview-focus-surface'),
+                                behavior: HitTestBehavior.opaque,
+                                onTapUp: (details) => _focusAt(
+                                    details.localPosition, constraints.biggest),
+                                child: const SizedBox.expand(),
+                              ))),
+                  if (_focusPoint != null)
+                    Positioned(
+                        left: _focusPoint!.dx - 24,
+                        top: _focusPoint!.dy - 24,
+                        child: IgnorePointer(
+                            child: Semantics(
+                                label: '已点选对焦位置',
+                                child: Container(
+                                  key: const ValueKey('focus-selection'),
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                      border: Border.all(
+                                          color: Colors.white, width: 2)),
+                                )))),
+                ]))),
+        Positioned(
+            top: 64,
+            right: 12,
+            child: _compactButton(
+                onPressed: _controlsEnabled
+                    ? () => _rebind(_controls.aspectRatio == '4:3'
+                        ? '1:1'
+                        : _controls.aspectRatio == '1:1'
+                            ? '16:9'
+                            : '4:3')
+                    : null,
+                child: Text(_controls.aspectRatio,
+                    style: const TextStyle(color: Colors.white)))),
+        if (kDebugMode)
           Positioned(
-              left: _focusPoint!.dx - 24,
-              top: _focusPoint!.dy - 24,
-              child: IgnorePointer(
-                  child: Semantics(
-                      label: '已点选对焦位置',
-                      child: Container(
-                        key: const ValueKey('focus-selection'),
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                            border: Border.all(color: Colors.white, width: 2)),
-                      )))),
-          ]))),
-        Positioned(top: 64, right: 12, child: _compactButton(
-          onPressed: _controlsEnabled ? () => _rebind(_controls.aspectRatio == '4:3' ? '1:1' : _controls.aspectRatio == '1:1' ? '16:9' : '4:3') : null,
-          child: Text(_controls.aspectRatio, style: const TextStyle(color: Colors.white)))),
-        if (kDebugMode) Positioned(top: 112, right: 12, child: _compactButton(
-          tooltip: '复制点按坐标', onPressed: _copyTaps, child: const Icon(Icons.content_copy))),
+              top: 112,
+              right: 12,
+              child: _compactButton(
+                  tooltip: '复制点按坐标',
+                  onPressed: _copyTaps,
+                  child: const Icon(Icons.content_copy))),
         Positioned(
             top: 8,
             left: 12,
@@ -579,10 +688,14 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
           child: Center(
             child: FloatingActionButton.large(
               tooltip: '拍照',
-              onPressed:
-                  _starting || _capturing || _controlsBusy || _error != null
-                      ? null
-                      : _capture,
+              onPressed: _starting ||
+                      _rebindPending ||
+                      _rebinding ||
+                      _capturing ||
+                      _controlsBusy ||
+                      _error != null
+                  ? null
+                  : _capture,
               backgroundColor: Colors.white,
               foregroundColor: Colors.black,
               child: _capturing
@@ -604,7 +717,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.55),
+        color: Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Text(

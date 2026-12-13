@@ -44,13 +44,15 @@ class CameraControls {
     try {
       await CameraBridge.stop();
       final next = lens == 'back' ? 'front' : 'back';
-      final values = await CameraBridge.start(lens: next, aspectRatio: aspectRatio);
+      final values =
+          await CameraBridge.start(lens: next, aspectRatio: aspectRatio);
       lens = next;
       reset(values);
     } catch (_) {
       // The old session was stopped: rebind it before restoring its controls.
       await CameraBridge.stop();
-      final values = await CameraBridge.start(lens: oldLens, aspectRatio: aspectRatio);
+      final values =
+          await CameraBridge.start(lens: oldLens, aspectRatio: aspectRatio);
       capabilities = values;
       await CameraBridge.setControls(
           zoom: zoom, exposure: exposure, flash: flash);

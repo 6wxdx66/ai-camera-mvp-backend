@@ -72,6 +72,10 @@ class CameraController(
             return
         }
 
+        if (view.width <= 0 || view.height <= 0) {
+            callback(Result.failure(IllegalStateException("PREVIEW_LAYOUT_NOT_READY")))
+            return
+        }
         val rotation = resolveRotation(config, view)
         val generation = ++startGeneration
         val future = ProcessCameraProvider.getInstance(context)
@@ -93,7 +97,7 @@ class CameraController(
                         throw IllegalStateException("CAMERA_NOT_AVAILABLE")
                     }
 
-                    val preview = Preview.Builder().build().also {
+                    val preview = Preview.Builder().setTargetRotation(rotation).build().also {
                         it.setSurfaceProvider(view.surfaceProvider)
                     }
                     val capture = ImageCapture.Builder()
@@ -110,7 +114,7 @@ class CameraController(
                     analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
 
                     val viewPort = ViewPort.Builder(
-                        aspectRatioRational(config.aspectRatio),
+                        Rational(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1)),
                         rotation,
                     ).build()
                     val useCaseGroup = UseCaseGroup.Builder()
@@ -180,6 +184,12 @@ class CameraController(
             return
         }
 
+        val captureInfo = capture.resolutionInfo
+        val captureConfig = currentConfig
+        val captureRotation = resolvedRotation
+        val captureViewWidth = previewView?.width ?: 0
+        val captureViewHeight = previewView?.height ?: 0
+        val captureSensorRotation = camera?.cameraInfo?.getSensorRotationDegrees(captureRotation)
         val temp = captureStore.newTempFile(requestId)
         val options = ImageCapture.OutputFileOptions.Builder(temp).build()
         capture.takePicture(
@@ -193,8 +203,9 @@ class CameraController(
                         callback(Result.failure(IllegalStateException("SESSION_CHANGED")))
                         return
                     }
+                    try {
                     val finalFile = captureStore.commit(temp, requestId)
-                    val payload = captureMetadata(finalFile, activeSession)
+                    val payload = captureMetadata(finalFile, activeSession, captureInfo, captureConfig, captureRotation, captureViewWidth, captureViewHeight, captureSensorRotation)
                     completedCaptures[requestId] = payload
                     captureInFlight.set(false)
                     callback(
@@ -205,6 +216,11 @@ class CameraController(
                             ),
                         ),
                     )
+                    } catch (exception: Exception) {
+                        captureInFlight.set(false)
+                        captureStore.discard(temp)
+                        callback(Result.failure(exception))
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
@@ -351,33 +367,32 @@ class CameraController(
     private fun captureMetadata(
         file: File,
         activeSession: String,
+        info: androidx.camera.core.ResolutionInfo?,
+        config: CameraStartConfig,
+        displayRotation: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+        sensorRotation: Int?,
     ): Map<String, Any> {
         val raw = readSize(file)
         val exifOrientation = readExifOrientation(file)
-        val oriented = if (exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
-            exifOrientation == ExifInterface.ORIENTATION_ROTATE_270
-        ) {
-            raw.second to raw.first
-        } else {
-            raw
-        }
-        val view = previewView
-        val viewWidth = view?.width ?: 0
-        val viewHeight = view?.height ?: 0
+        val orientation = CaptureGeometry.exifTransform(exifOrientation, raw.first, raw.second)
+        val oriented = orientation.second
         val content = RectData(0f, 0f, viewWidth.toFloat(), viewHeight.toFloat())
-        val transform = jpegToViewMatrix(
-            jpegWidth = oriented.first,
-            jpegHeight = oriented.second,
-            viewWidth = viewWidth,
-            viewHeight = viewHeight,
-        )
-        val inverse = invertMatrix(transform)
-        val captureSize = imageCapture?.resolutionInfo?.resolution
-
+        val orientedToView = CaptureGeometry.fill(oriented.first, oriented.second, viewWidth, viewHeight, config.lens == "front")
+        val transform = CaptureGeometry.multiply(orientedToView, orientation.first)
+        val inverse = CaptureGeometry.inverse(transform)
+        val captureSize = info?.resolution
+        val crop = info?.cropRect
+        val sourceCrop = if (crop == null) emptyMap<String, Int>() else mapOf("x" to crop.left, "y" to crop.top, "w" to crop.width(), "h" to crop.height())
+        val sourceRotatedWidth = if (info?.rotationDegrees == 90 || info?.rotationDegrees == 270) crop?.height() else crop?.width()
+        val sourceRotatedHeight = if (info?.rotationDegrees == 90 || info?.rotationDegrees == 270) crop?.width() else crop?.height()
+        val sourceAspectMatches = sourceRotatedWidth != null && sourceRotatedHeight != null && sourceRotatedHeight > 0 &&
+            kotlin.math.abs(sourceRotatedWidth.toDouble()/sourceRotatedHeight - oriented.first.toDouble()/oriented.second) < 0.005
         return mapOf(
-            "lens" to currentConfig.lens,
+            "lens" to config.lens,
             "sessionId" to activeSession,
-            "aspectRatio" to currentConfig.aspectRatio,
+            "aspectRatio" to config.aspectRatio,
             "path" to file.absolutePath,
             "width" to oriented.first,
             "height" to oriented.second,
@@ -386,8 +401,8 @@ class CameraController(
             "jpegOrientedWidth" to oriented.first,
             "jpegOrientedHeight" to oriented.second,
             "exifOrientation" to exifOrientation,
-            "rotationDegrees" to rotationDegrees(resolvedRotation),
-            "previewMirrored" to (currentConfig.lens == "front"),
+            "rotationDegrees" to (info?.rotationDegrees ?: -1),
+            "previewMirrored" to (config.lens == "front"),
             "jpegMirrored" to false,
             "viewSizePx" to mapOf("width" to viewWidth, "height" to viewHeight),
             "contentRect" to content.toMap(),
@@ -395,6 +410,28 @@ class CameraController(
             "cropSpace" to "normalized_capture",
             "sourceWidth" to (captureSize?.width ?: raw.first),
             "sourceHeight" to (captureSize?.height ?: raw.second),
+            "schemaVersion" to "w023-r1",
+            "expectedOrientedAspectRatio" to viewWidth.toDouble()/viewHeight,
+            "actualOrientedAspectRatio" to oriented.first.toDouble()/oriented.second,
+            "aspectMatchesPreview" to (kotlin.math.abs(oriented.first.toDouble()/oriented.second - viewWidth.toDouble()/viewHeight) < 0.005),
+            "sourceCropNormalized" to (if (crop != null && captureSize != null) mapOf(
+                "x" to crop.left.toDouble()/captureSize.width,"y" to crop.top.toDouble()/captureSize.height,
+                "w" to crop.width().toDouble()/captureSize.width,"h" to crop.height().toDouble()/captureSize.height) else emptyMap<String,Double>()),
+            "displayRotationDegrees" to rotationDegrees(displayRotation),
+            "sensorToTargetRotationDegrees" to (sensorRotation ?: -1),
+            "exifOrientationStatus" to (if (exifOrientation in 1..8) "known" else "unknown"),
+            "orientationBasis" to (if (exifOrientation in 1..8) "jpeg_exif" else "encoded_pixels_unrotated_unknown_exif"),
+            "sourceSpace" to "CameraX_ImageCapture_ResolutionInfo_buffer_pixels",
+            "sourceCropRect" to sourceCrop,
+            "sourceRotationDegrees" to (info?.rotationDegrees ?: -1),
+            "sourceToOrientedJpegMatrix" to (if (sourceAspectMatches && crop != null && crop.width()>0 && crop.height()>0)
+                CaptureGeometry.sourceCropToJpeg(crop.left,crop.top,crop.width(),crop.height(),info.rotationDegrees,oriented.first,oriented.second) else emptyList<Float>()),
+            "sourceMappingStatus" to (if (sourceAspectMatches) "CameraX_ResolutionInfo_crop_and_rotation_model_pending_device_validation" else "unavailable_source_crop_rotation_and_JPEG_aspect_disagree"),
+            "previewViewPort" to mapOf("width" to viewWidth,"height" to viewHeight,"targetRotation" to displayRotation),
+            "cropRectMeaning" to "full_post_viewport_JPEG; sourceCropRect is the source buffer crop",
+            "matrixInputSpace" to "raw_JPEG_pixel_edges_before_EXIF",
+            "orientedJpegToViewMatrix" to orientedToView,
+            "matrixStatus" to (if (exifOrientation in 1..8) "EXIF_plus_FILL_CENTER_shared_ViewPort_model_pending_device_validation" else "unknown_EXIF_encoded_pixel_model_pending_device_validation"),
             "jpegToViewMatrix" to transform,
             "viewToJpegMatrix" to inverse,
         )
@@ -409,7 +446,7 @@ class CameraController(
     private fun readExifOrientation(file: File): Int =
         ExifInterface(file.absolutePath).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL,
+            ExifInterface.ORIENTATION_UNDEFINED,
         )
 
     private fun resolveRotation(
@@ -420,12 +457,6 @@ class CameraController(
         return view.display?.rotation ?: Surface.ROTATION_0
     }
 
-    private fun aspectRatioRational(value: String): Rational = when (value) {
-        "1:1" -> Rational(1, 1)
-        "16:9" -> Rational(16, 9)
-        else -> Rational(4, 3)
-    }
-
     private fun rotationDegrees(rotation: Int): Int = when (rotation) {
         Surface.ROTATION_90 -> 90
         Surface.ROTATION_180 -> 180
@@ -433,35 +464,4 @@ class CameraController(
         else -> 0
     }
 
-    private fun jpegToViewMatrix(
-        jpegWidth: Int,
-        jpegHeight: Int,
-        viewWidth: Int,
-        viewHeight: Int,
-    ): List<Float> {
-        if (jpegWidth <= 0 || jpegHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) {
-            return listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-        }
-        val scale = max(
-            viewWidth.toFloat() / jpegWidth,
-            viewHeight.toFloat() / jpegHeight,
-        )
-        val tx = (viewWidth - jpegWidth * scale) / 2f
-        val ty = (viewHeight - jpegHeight * scale) / 2f
-        return listOf(scale, 0f, tx, 0f, scale, ty, 0f, 0f, 1f)
-    }
-
-    private fun invertMatrix(matrix: List<Float>): List<Float> {
-        if (matrix.size != 9) return listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-        val scale = matrix[0]
-        if (scale == 0f) return listOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-        val tx = matrix[2]
-        val ty = matrix[5]
-        val inverse = 1f / scale
-        return listOf(
-            inverse, 0f, -tx * inverse,
-            0f, inverse, -ty * inverse,
-            0f, 0f, 1f,
-        )
-    }
 }
