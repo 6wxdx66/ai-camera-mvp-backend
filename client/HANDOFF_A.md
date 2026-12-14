@@ -530,3 +530,12 @@ Flutter pub get成功；Flutter 13项测试通过；原生CaptureGeometryTest 4�
 新包：calibration/builds/w023-r1-debug.apk，SHA256 A32F0FE31DFD270880E4E5A8B1EE71E8B202F8BDB875A46DCF12736534E04D35。旧 w023-ad2410e-debug.apk 保留。
 日志：w023-r1-pub/test/analyze/build/native-tests/signature/package.log，均位于calibration/builds。
 B：先后摄4:3竖屏单组，再补后摄其余5组；用截图里的实际标记中心作为独立参考，不能套用整幅归一化A/B。每组新拍一张，回看核对画幅、方向和requestId，复制JSON并附预览与回看截图。0组改为通过；前摄六组暂缓、功能保留。实际JPEG方向、EXIF0像素意义、真实来源crop与成片内容及3%误差仍待B真机；不进入W03。
+
+## 2026-12-14 W02.3-R1 后续真机观察（待验项保留）
+已读取 D:/QQFiles/坐标.docx、后五组数据.docx。后摄三种竖屏比例的实际输出尺寸正常；后五组拍摄 requestId、sessionId 均独立；来源裁切信息已经返回。首轮三组拟作横屏的拍摄均记录为 portrait、displayRotationDegrees=0。后续横屏复测见下。
+
+补充回执（横屏数据.docx，荣耀 X50i+ / Android 14）：4:3、1:1、16:9 横屏成片依次为 3970×2978、3000×3000、3970×2234。三组均为 landscape、displayRotationDegrees=90、sourceRotationDegrees=0、EXIF=1、aspectMatchesPreview=true，三份 requestId 与 sessionId 各自独立。结合竖屏结果，后摄三画幅横竖屏方向与尺寸比例通过本轮功能验证。横屏快门及调节控件遮挡部分取景区域，待后续布局优化。坐标最大误差≤3%仍待固定机位专项复验，安排在 AI 构图框接入前。前摄六组暂缓。
+
+## 2026-12-14 W03.1 滤镜栏与强度调节（A电脑端完成，实时滤镜待B）
+能力与接口需求详见 W03_1_FILTERS.md。新增紧凑滤镜入口/横向栏/缩略图/选中效果，原色可用；胶片、CCD、拍立得无正式配方/LUT且无实时预览管线，显示未就绪，不伪造效果。强度0%～100%换算0～1，150ms防抖、串行合并、按最新原生确认更新、失败恢复均用测试替身验证。快门按requestId固定完整recipe/strength，metadata标记预览/原片均未应用滤镜；不调用静态renderPhoto。
+最终21项Flutter测试通过，flutter analyze零问题，pub get/debug构建成功。新APK calibration/builds/w031-debug.apk，旧校准包保留；未连接手机。原生CameraController方向与坐标算法未改。停在W03.1，不进入W03.2。

@@ -12,6 +12,8 @@ import '../works/work_store.dart';
 import '../works/work_review_page.dart';
 import 'camera_controls.dart';
 import 'capture_request.dart';
+import 'filter_controller.dart';
+import 'filter_panel.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
@@ -22,7 +24,9 @@ class CameraPreviewPage extends StatefulWidget {
       {super.key,
       this.returnPhoto = true,
       this.analysisBuilder,
+      this.filterController,
       this.workStore});
+  final FilterController? filterController;
   final WorkStore? workStore;
   final bool returnPhoto;
   final WidgetBuilder? analysisBuilder;
@@ -42,6 +46,12 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   final _controls = CameraControls();
   bool _controlsBusy = false;
   String? _expandedControl;
+  bool _filtersOpen = false;
+  late final FilterController _filters;
+  void _filterChanged() {
+    if (mounted) setState(() {});
+  }
+
   Timer? _waitTimer;
   Timer? _focusTimer;
   Offset? _focusPoint;
@@ -196,6 +206,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   @override
   void initState() {
     super.initState();
+    _filters = widget.filterController ?? FilterController();
+    _filters.addListener(_filterChanged);
     WidgetsBinding.instance.addObserver(this);
     _requestPermission();
     _restoreRecent();
@@ -313,9 +325,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         'aspectRatio': _controls.aspectRatio,
         'orientation': _orientation?.name,
         'sessionId': _controls.capabilities['sessionId'],
+        'filterRecipe': _filters.accepted,
         'createdAt': DateTime.now().toUtc().toIso8601String(),
         'calibrationTaps': _calibrationTaps,
       });
+      await _filters.flush();
+      if (!_filters.synchronized) throw StateError('滤镜状态未确认，请恢复原色后再拍');
+      snapshot['filterRecipe'] = _filters.accepted;
       final work = await (widget.workStore ?? WorkStore.instance)
           .capture(requestId, () async {
         final result = await CameraBridge.capture(requestId);
@@ -400,6 +416,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                   disabledColor: Colors.white38));
 
   void _toggleControl(String name) => setState(() {
+        _filtersOpen = false;
         _expandedControl = _expandedControl == name ? null : name;
       });
 
@@ -428,6 +445,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
 
   @override
   void dispose() {
+    _filters.removeListener(_filterChanged);
+    if (widget.filterController == null) _filters.dispose();
     _focusTimer?.cancel();
     _waitTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -629,6 +648,16 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                           style: const TextStyle(color: Colors.white))),
                   const SizedBox(width: 12),
                   _compactButton(
+                      tooltip: '滤镜',
+                      onPressed: _controlsEnabled
+                          ? () => setState(() {
+                                _filtersOpen = !_filtersOpen;
+                                _expandedControl = null;
+                              })
+                          : null,
+                      child: const Icon(Icons.filter_vintage_outlined)),
+                  const SizedBox(width: 8),
+                  _compactButton(
                       tooltip: '曝光',
                       onPressed: _controlsEnabled
                           ? () => _toggleControl('exposure')
@@ -637,6 +666,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                 ])),
         if (_expandedControl != null)
           Positioned(bottom: 196, left: 48, right: 48, child: _slider()),
+        if (_filtersOpen)
+          Positioned(
+              bottom: 192,
+              left: 12,
+              right: 12,
+              child:
+                  FilterPanel(controller: _filters, thumbnail: _recent?.path)),
         if (_error != null)
           Center(
               child: Card(

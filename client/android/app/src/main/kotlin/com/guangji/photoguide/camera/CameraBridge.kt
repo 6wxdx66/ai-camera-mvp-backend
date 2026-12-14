@@ -35,7 +35,8 @@ class CameraBridge(
     private val methodChannel = MethodChannel(messenger, "guangji/camera")
     private val eventChannel = EventChannel(messenger, "guangji/camera/events")
     private var eventSink: EventChannel.EventSink? = null
-    private var filterRecipe: FilterRecipe = FilterRecipe("original")
+    private var filterRecipe: FilterRecipe = FilterRecipe("original", strength = 0f)
+    private val captureRecipes = mutableMapOf<String, FilterRecipe>()
 
     private val controller = CameraController(
         context = activity.applicationContext,
@@ -62,6 +63,7 @@ class CameraBridge(
             "start" -> start(call, result)
             "stop" -> {
                 controller.stop()
+                captureRecipes.clear()
                 result.success(null)
             }
             "capture" -> capture(call, result)
@@ -109,12 +111,16 @@ class CameraBridge(
             result.error("BAD_REQUEST", "requestId is required", null)
             return
         }
+        val recipeAtShutter = captureRecipes.getOrPut(requestId) { filterRecipe }
         controller.capture(requestId) { outcome ->
             outcome.fold(
                 onSuccess = { payload ->
                     val enriched = payload.toMutableMap()
-                    enriched["recipeId"] = filterRecipe.id
-                    enriched["recipeVersion"] = filterRecipe.version
+                    enriched["recipeId"] = recipeAtShutter.id
+                    enriched["recipeVersion"] = recipeAtShutter.version
+                    enriched["filterRecipe"] = recipeAtShutter.toMap()
+                    enriched["filterAppliedToPreview"] = false
+                    enriched["filterAppliedToCapture"] = false
                     result.success(enriched)
                 },
                 onFailure = {

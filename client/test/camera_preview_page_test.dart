@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/camera/camera_preview_page.dart';
 import 'package:photo_app/main.dart';
 import 'package:photo_app/works/work_store.dart';
+import 'package:photo_app/camera/filter_controller.dart';
 import 'dart:io';
 import 'dart:async';
 
@@ -70,27 +71,57 @@ void main() {
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
-  testWidgets('three aspect selections rebind the same preview content area', (tester) async {
+  testWidgets('filter taps and strength drag never focus the preview', (tester) async {
+    granted = true;
+    final root=Directory('D:/DevTemp').createTempSync('w031-panel-');
+    final filters=FilterController(choices:[cameraFilters.first,
+      const FilterChoice('test-film','测试胶片',true,{'id':'test-film','strength':0.65})],apply:(v) async => v);
+    await tester.pumpWidget(MaterialApp(home:CameraPreviewPage(
+      filterController:filters,workStore:WorkStore(() async => root))));
+    for(var i=0;i<5;i++) { await tester.pump(); }
+    await tester.tap(find.byTooltip('滤镜'));await tester.pump();
+    await tester.tap(find.text('测试胶片'));await tester.pump();await tester.pump();
+    expect(find.byKey(const ValueKey('filter-strength')),findsOneWidget);
+    await tester.drag(find.byKey(const ValueKey('filter-strength')),const Offset(50,0));
+    await filters.flush();await tester.pump();
+    expect(focusCalls,isEmpty);
+    await tester.tap(find.byTooltip('滤镜'));await tester.pump();
+    expect(find.byKey(const ValueKey('filter-strength')),findsNothing);
+    await tester.pumpWidget(const SizedBox());await tester.pump();
+    filters.dispose();root.deleteSync(recursive:true);
+  },variant:TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('three aspect selections rebind the same preview content area',
+      (tester) async {
     granted = true;
     await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
-    for (var i=0;i<5;i++) { await tester.pump(); }
-    for (final ratio in ['4:3','1:1','16:9']) {
-      final rect=tester.getRect(find.byKey(const ValueKey('preview-focus-surface')));
-      final expected=ratio=='1:1' ? 1.0 : ratio=='4:3' ? 4/3 : 16/9;
-      expect(rect.width/rect.height, closeTo(expected,0.001));
-      if (ratio!='16:9') {
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    for (final ratio in ['4:3', '1:1', '16:9']) {
+      final rect =
+          tester.getRect(find.byKey(const ValueKey('preview-focus-surface')));
+      final expected = ratio == '1:1'
+          ? 1.0
+          : ratio == '4:3'
+              ? 4 / 3
+              : 16 / 9;
+      expect(rect.width / rect.height, closeTo(expected, 0.001));
+      if (ratio != '16:9') {
         await tester.runAsync(() async {
           await tester.tap(find.text(ratio));
-          await Future<void>.delayed(const Duration(milliseconds:30));
+          await Future<void>.delayed(const Duration(milliseconds: 30));
         });
-        for(var i=0;i<8;i++) {
+        for (var i = 0; i < 8; i++) {
           await tester.pump();
-          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds:20)));
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)));
         }
       }
     }
-    expect(starts,3);
-    await tester.pumpWidget(const SizedBox()); await tester.pump();
+    expect(starts, 3);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
@@ -168,6 +199,9 @@ void main() {
     for (var i = 0; i < 4; i++) {
       await tester.pump();
     }
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    expect(find.text('胶片'), findsOneWidget);
     for (var i = 0; i < 2; i++) {
       await tester.runAsync(() async {
         await tester.tap(find.byTooltip('拍照'));
@@ -249,6 +283,12 @@ void main() {
         .tapAt(rect.topLeft + Offset(rect.width * .5, rect.height * .25));
     await tester.pump();
     expect(focusCalls, hasLength(3));
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    expect(find.text('胶片'), findsOneWidget);
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    expect(find.text('胶片'), findsNothing);
     await tester.tap(find.byTooltip('无闪光灯'));
     await tester.tap(find.text('1.0×'));
     await tester.pump();
