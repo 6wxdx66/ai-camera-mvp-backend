@@ -113,8 +113,11 @@ setFilter({id, strength})
 1. 本机没有 Flutter/Android SDK，未运行 `flutter analyze/test/build`，未生成 APK。
 2. 没有连接真机，无法安装 APK 或提供滤镜栏截图。
 3. GL 预览的 LUT 纵向方向、SurfaceTexture 变换、前摄镜像、性能和功耗需真机校准。
-4. W03.1 仍只保存原片；成片导出留 W03.2。
-5. 需要 A 的滤镜栏在真机上回归：打开/收起、横滑、展开时拍照/回看、强度 0/100、快速切换。
+4. CameraX 1.4.1 的 `CameraEffect(SurfaceProcessor)` 构造器带 `@RestrictTo(LIBRARY_GROUP)`；
+   已在 `FilterPreviewEffect` 上 `@SuppressLint("RestrictedApi")`。若升级 CameraX 或跑 lint，
+   需要确认 API 仍可用/替换方案。
+5. W03.1 仍只保存原片；成片导出留 W03.2。
+6. 需要 A 的滤镜栏在真机上回归：打开/收起、横滑、展开时拍照/回看、强度 0/100、快速切换。
 
 ## 8. 回归清单
 
