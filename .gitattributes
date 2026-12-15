@@ -1,0 +1,2 @@
+# LUT checksums are byte-exact; never normalize line endings.
+client/assets/luts/*.cube -text
