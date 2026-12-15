@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.camera.view.PreviewView
 import androidx.lifecycle.LifecycleOwner
+import com.guangji.photoguide.render.FilterCatalog
 import com.guangji.photoguide.render.FilterRecipe
 import com.guangji.photoguide.render.PhotoRenderer
 import io.flutter.plugin.common.BinaryMessenger
@@ -35,8 +36,9 @@ class CameraBridge(
     private val methodChannel = MethodChannel(messenger, "guangji/camera")
     private val eventChannel = EventChannel(messenger, "guangji/camera/events")
     private var eventSink: EventChannel.EventSink? = null
-    private var filterRecipe: FilterRecipe = FilterRecipe("original", strength = 0f)
+    private var filterRecipe: FilterRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
     private val captureRecipes = mutableMapOf<String, FilterRecipe>()
+    private var filterApplySequence = 0
 
     private val controller = CameraController(
         context = activity.applicationContext,
@@ -68,9 +70,9 @@ class CameraBridge(
             }
             "capture" -> capture(call, result)
             "setControls" -> setControls(call, result)
-            "setFilter" -> {
-                filterRecipe = FilterRecipe.fromMap(call.arguments as? Map<*, *>)
-                result.success(filterRecipe.toMap())
+            "setFilter" -> setFilter(call, result)
+            "getFilterCapabilities" -> {
+                result.success(FilterCatalog.capabilities(activity.applicationContext))
             }
             "renderPhoto" -> renderPhoto(call, result)
             else -> result.notImplemented()
@@ -119,12 +121,69 @@ class CameraBridge(
                     enriched["recipeId"] = recipeAtShutter.id
                     enriched["recipeVersion"] = recipeAtShutter.version
                     enriched["filterRecipe"] = recipeAtShutter.toMap()
-                    enriched["filterAppliedToPreview"] = false
+                    enriched["filterAppliedToPreview"] =
+                        controller.isFilterPreviewActive() &&
+                            recipeAtShutter.id != FilterCatalog.ORIGINAL
                     enriched["filterAppliedToCapture"] = false
+                    enriched["originalPath"] = payload["path"]
+                    enriched["renderedPath"] = null
                     result.success(enriched)
                 },
                 onFailure = {
                     result.error("CAPTURE_FAILED", it.message ?: "capture failed", null)
+                },
+            )
+        }
+    }
+
+    private fun setFilter(
+        call: MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
+        val rawId = args["id"]?.toString() ?: FilterCatalog.ORIGINAL
+        val info = FilterCatalog.find(rawId)
+        if (info == null) {
+            result.error(
+                "UNKNOWN_FILTER",
+                "unknown filter id: $rawId",
+                mapOf("lastValid" to filterRecipe.toMap()),
+            )
+            return
+        }
+        val strength = (args["strength"] as? Number)?.toFloat()
+            ?: (args["intensity"] as? Number)?.toFloat()
+            ?: info.defaultStrength
+        if (!strength.isFinite()) {
+            result.error(
+                "INVALID_STRENGTH",
+                "strength must be finite",
+                mapOf("lastValid" to filterRecipe.toMap()),
+            )
+            return
+        }
+        val target = FilterCatalog.recipeFor(info.id, strength)
+        val lastValid = filterRecipe
+        controller.setFilter(target) { outcome ->
+            outcome.fold(
+                onSuccess = { applied ->
+                    filterRecipe = applied
+                    filterApplySequence++
+                    result.success(
+                        applied.toMap() + mapOf(
+                            "applied" to true,
+                            "previewApplied" to (applied.id != FilterCatalog.ORIGINAL),
+                            "applySequence" to filterApplySequence,
+                            "lastValid" to lastValid.toMap(),
+                        ),
+                    )
+                },
+                onFailure = { error ->
+                    result.error(
+                        "FILTER_APPLY_FAILED",
+                        error.message ?: "filter pipeline is not active",
+                        mapOf("lastValid" to lastValid.toMap()),
+                    )
                 },
             )
         }

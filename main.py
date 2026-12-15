@@ -81,7 +81,7 @@ SCENARIOS = [
     {
         "scene_type": "portrait",
         "scene_label": "人像",
-        "recommended_filters": ["portrait_soft_glow", "portrait_warm"],
+        "recommended_filters": ["film", "instant"],
         "lighting_tips": [
             "当前逆光：背景比人脸亮，脸容易发黑。请让模特面向窗户或光源。",
             "如果必须保留逆光，轻点人脸测光，并提高 0.3~0.7EV。",
@@ -106,7 +106,7 @@ SCENARIOS = [
     {
         "scene_type": "landscape",
         "scene_label": "风景",
-        "recommended_filters": ["landscape_vivid", "landscape_clear"],
+        "recommended_filters": ["ccd", "film"],
         "lighting_tips": [
             "天空比地面亮很多，直接拍容易天空死白。请对天空测光，"
             "再降低 0.3~0.7EV。",
@@ -133,7 +133,7 @@ SCENARIOS = [
     {
         "scene_type": "food",
         "scene_label": "美食",
-        "recommended_filters": ["food_warm", "food_bright"],
+        "recommended_filters": ["instant", "film"],
         "lighting_tips": [
             "当前是顶光：食物下方阴影重，酱汁和油面反光强。"
             "请把餐桌移到窗边，用 45° 侧光拍摄。",

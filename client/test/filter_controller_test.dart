@@ -54,25 +54,25 @@ void main() {
     expect(c.accepted['strength'], .8);
     c.dispose();
   });
-  test(
-      'production catalog enables only original; missing resources do not call native',
-      () async {
+  test('production catalog enables the native filters', () async {
     var calls = 0;
     final c = FilterController(apply: (v) async {
       calls++;
       return v;
     });
     expect(c.selectedId, 'original');
-    expect(c.choices.where((v) => v.available).map((v) => v.id), ['original']);
-    c.select('film_pending');
-    await c.flush();
-    expect(calls, 0);
-    c.setPercent(50);
-    await c.flush();
-    expect(calls, 0);
-    c.select('original');
+    expect(c.choices.where((v) => v.available).map((v) => v.id),
+        ['original', 'film', 'ccd', 'instant']);
+    c.select('film');
     await c.flush();
     expect(calls, 1);
+    expect(c.percent, 65);
+    c.setPercent(50);
+    await c.flush();
+    expect(calls, 2);
+    c.select('original');
+    await c.flush();
+    expect(calls, 3);
     c.dispose();
   });
   test('accepted recipe wins; percent converts to 0..1 and calls are debounced',

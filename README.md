@@ -115,7 +115,7 @@ Word 版（可直接发给 A）：
   "request_id": "req_1234567890ab",
   "scene_type": "portrait",
   "scene_label": "人像",
-  "recommended_filters": ["portrait_soft_glow", "portrait_warm"],
+  "recommended_filters": ["film", "instant"],
   "composition_score": 78,
   "score_label": "整体不错",
   "lighting_tips": ["当前逆光：背景比人脸亮，脸容易发黑。请让模特面向窗户或光源。"],

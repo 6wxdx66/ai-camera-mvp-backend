@@ -3,11 +3,13 @@ import 'package:flutter/foundation.dart';
 import '../native/camera_bridge.dart';
 
 class FilterChoice {
-  const FilterChoice(this.id, this.name, this.available, this.recipe);
+  const FilterChoice(this.id, this.name, this.available, this.recipe,
+      {this.thumbnail});
   final String id;
   final String name;
   final bool available;
   final Map<String, dynamic> recipe;
+  final String? thumbnail;
 }
 
 const cameraFilters = [
@@ -18,19 +20,32 @@ const cameraFilters = [
     'contrast': 1.0,
     'warmth': 0.0,
     'version': 1
-  }),
-  FilterChoice('film_pending', '胶片', false, {}),
-  FilterChoice('ccd_pending', 'CCD', false, {}),
-  FilterChoice('instant_pending', '拍立得', false, {}),
+  }, thumbnail: 'assets/filters/neutral_thumbnail.png'),
+  FilterChoice('film', '胶片', true, {
+    'id': 'film',
+    'strength': 0.65,
+    'version': 1,
+  }, thumbnail: 'assets/filters/thumbnails/film.png'),
+  FilterChoice('ccd', 'CCD', true, {
+    'id': 'ccd',
+    'strength': 0.60,
+    'version': 1,
+  }, thumbnail: 'assets/filters/thumbnails/ccd.png'),
+  FilterChoice('instant', '拍立得', true, {
+    'id': 'instant',
+    'strength': 0.70,
+    'version': 1,
+  }, thumbnail: 'assets/filters/thumbnails/instant.png'),
 ];
 
 /// Serialized native writes; only the latest acknowledged request becomes selected.
 class FilterController extends ChangeNotifier {
   FilterController(
-      {this.choices = cameraFilters,
+      {List<FilterChoice> choices = cameraFilters,
       Future<Map<String, dynamic>> Function(Map<String, dynamic>)? apply})
-      : _apply = apply ?? CameraBridge.setFilter;
-  final List<FilterChoice> choices;
+      : choices = List.of(choices),
+        _apply = apply ?? CameraBridge.setFilter;
+  List<FilterChoice> choices;
   final Future<Map<String, dynamic>> Function(Map<String, dynamic>) _apply;
   Map<String, dynamic> _accepted = Map.of(cameraFilters.first.recipe);
   Map<String, dynamic>? _wanted;
@@ -48,6 +63,18 @@ class FilterController extends ChangeNotifier {
   bool get applying => _runner != null || _timer != null;
   void _notify() {
     if (!_disposed) notifyListeners();
+  }
+
+  void updateChoices(List<FilterChoice> next) {
+    if (next.isEmpty || _disposed) return;
+    final oldSelected = selectedId;
+    choices = List.of(next);
+    if (!next.any((f) => f.id == oldSelected && f.available)) {
+      _accepted = Map.of(next.first.recipe);
+      _wanted = Map.of(_accepted);
+      _runner ??= _drain();
+    }
+    _notify();
   }
 
   void select(String id) {
@@ -140,5 +167,31 @@ class FilterController extends ChangeNotifier {
     _wanted = null;
     _timer?.cancel();
     super.dispose();
+  }
+}
+
+/// 从原生查询能力；A 只启用 ready + previewSupported 的条目。
+Future<List<FilterChoice>> loadNativeFilterChoices() async {
+  try {
+    final caps = await CameraBridge.getFilterCapabilities();
+    final choices = caps.map((raw) {
+      final id = raw['id']?.toString() ?? '';
+      final ready = raw['ready'] == true && raw['previewSupported'] == true;
+      final strength = (raw['defaultStrength'] as num?)?.toDouble() ?? 0;
+      return FilterChoice(
+        id,
+        raw['name']?.toString() ?? id,
+        ready,
+        {
+          'id': id,
+          'strength': strength,
+          'version': (raw['version'] as num?)?.toInt() ?? 1,
+        },
+        thumbnail: raw['thumbnail']?.toString(),
+      );
+    }).where((choice) => choice.id.isNotEmpty).toList();
+    return choices.isEmpty ? cameraFilters : choices;
+  } catch (_) {
+    return cameraFilters;
   }
 }

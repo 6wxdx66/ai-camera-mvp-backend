@@ -49,7 +49,8 @@ class FilterPanel extends StatelessWidget {
                                             height: 40,
                                             child: thumbnail == null
                                                 ? Image.asset(
-                                                    'assets/filters/neutral_thumbnail.png',
+                                                    filter.thumbnail ??
+                                                        'assets/filters/neutral_thumbnail.png',
                                                     fit: BoxFit.cover)
                                                 : Image.file(File(thumbnail!),
                                                     cacheWidth: 108,

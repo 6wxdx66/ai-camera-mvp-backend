@@ -17,6 +17,9 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
+import com.guangji.photoguide.render.FilterCatalog
+import com.guangji.photoguide.render.FilterPreviewEffect
+import com.guangji.photoguide.render.FilterRecipe
 import android.util.Rational
 import java.io.File
 import java.util.UUID
@@ -52,6 +55,8 @@ class CameraController(
     private var sessionId: String? = null
     private var startGeneration = 0
     private var currentConfig = CameraStartConfig()
+    private var currentRecipe: FilterRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
+    private var previewEffect: FilterPreviewEffect? = null
     private var resolvedRotation: Int = Surface.ROTATION_0
 
     fun attachPreview(view: PreviewView?) {
@@ -117,10 +122,16 @@ class CameraController(
                         Rational(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1)),
                         rotation,
                     ).build()
+                    val effect = FilterPreviewEffect.create(
+                        context = context,
+                        initialRecipe = currentRecipe,
+                    ) { _ -> }
+                    previewEffect = effect
                     val useCaseGroup = UseCaseGroup.Builder()
                         .addUseCase(preview)
                         .addUseCase(capture)
                         .addUseCase(analysis)
+                        .addEffect(effect)
                         .setViewPort(viewPort)
                         .build()
 
@@ -148,6 +159,30 @@ class CameraController(
     fun stop() {
         stopInternal()
     }
+
+    /**
+     * setFilter 成功表示实时预览管线已经采用该配方；失败时保持上一次有效配方。
+     */
+    fun setFilter(
+        recipe: FilterRecipe,
+        callback: (Result<FilterRecipe>) -> Unit,
+    ) {
+        val effect = previewEffect
+        if (sessionId == null || effect == null) {
+            callback(Result.failure(IllegalStateException("FILTER_NOT_ACTIVE")))
+            return
+        }
+        val applied = effect.updateRecipe(recipe)
+        if (!applied) {
+            callback(Result.failure(IllegalStateException("FILTER_APPLY_FAILED")))
+            return
+        }
+        val appliedRecipe = effect.lastRecipe()
+        currentRecipe = appliedRecipe
+        callback(Result.success(appliedRecipe))
+    }
+
+    fun isFilterPreviewActive(): Boolean = sessionId != null && previewEffect != null
 
     fun capture(
         requestId: String,
@@ -320,6 +355,8 @@ class CameraController(
         imageAnalysis?.clearAnalyzer()
         analysisExecutor?.shutdown()
         analysisExecutor = null
+        previewEffect?.close()
+        previewEffect = null
         imageCapture = null
         imageAnalysis = null
         camera = null

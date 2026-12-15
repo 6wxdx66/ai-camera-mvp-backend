@@ -69,6 +69,16 @@ class CameraBridge {
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
 
+  static Future<List<Map<String, dynamic>>> getFilterCapabilities() async {
+    final result = await _channel.invokeMethod<List<dynamic>>(
+      'getFilterCapabilities',
+    );
+    return (result ?? <dynamic>[])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+
   static Future<Map<String, dynamic>> renderPhoto(
     String inputPath,
     Map<String, dynamic> recipe,

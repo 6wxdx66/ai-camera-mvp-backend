@@ -22,7 +22,11 @@ android/app/src/main/kotlin/com/guangji/photoguide/
 │   └── CameraModels.kt
 ├── render/
 │   ├── FilterRecipe.kt
-│   └── PhotoRenderer.kt       EXIF 转正 + 色彩矩阵基线
+│   ├── FilterCatalog.kt       正式滤镜目录 + LUT 校验 + 能力查询
+│   ├── Lut3D.kt               .cube 解析/CPU 插值
+│   ├── FilterPreviewEffect.kt CameraX PREVIEW 实时滤镜
+│   ├── LutPreviewProcessor.kt OpenGL LUT 预览处理
+│   └── PhotoRenderer.kt       EXIF 转正 + LUT/色彩矩阵静态渲染
 ├── vision/
 │   ├── CompositionScorer.kt   构图评分公式
 │   ├── LightingJudge.kt       逆光/侧光/顶光
@@ -121,6 +125,14 @@ flutter run
 | 10 | 性能测量 | 待真机 |
 | 11 | 误判回归 | 待真机样本 |
 | 12 | release 签名与 APK | 待 A 的 keystore 和 Flutter 环境 |
+
+## W03.1 滤镜（原生）
+
+- 正式目录、LUT 校验值、能力查询、setFilter/capture 契约见
+  [W03_1_FILTER_NATIVE.md](../W03_1_FILTER_NATIVE.md)。
+- 实时预览：`FilterPreviewEffect` + `LutPreviewProcessor`（CameraX PREVIEW + OpenGL）。
+- 静态处理：`PhotoRenderer` 支持 `.cube` LUT；旧 ColorMatrix 保留。
+- 当前只保存原片 + 快门配方；成片导出留 W03.2。
 
 ## 构建 APK
 

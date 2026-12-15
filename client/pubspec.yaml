@@ -24,5 +24,7 @@ flutter:
   assets:
     - assets/rules/
     - assets/filters/
+    - assets/filters/thumbnails/
+    - assets/luts/
     - assets/pose/
     - assets/models/

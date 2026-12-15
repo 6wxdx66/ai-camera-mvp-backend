@@ -211,6 +211,14 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     WidgetsBinding.instance.addObserver(this);
     _requestPermission();
     _restoreRecent();
+    _loadFilterChoices();
+  }
+
+  Future<void> _loadFilterChoices() async {
+    final choices = await loadNativeFilterChoices();
+    if (mounted && widget.filterController == null) {
+      _filters.updateChoices(choices);
+    }
   }
 
   Future<void> _restoreRecent() async {
