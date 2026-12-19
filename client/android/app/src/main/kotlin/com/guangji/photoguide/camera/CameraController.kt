@@ -2,6 +2,9 @@ package com.guangji.photoguide.camera
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.Observer
 import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -51,7 +54,10 @@ class CameraController(
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var analysisExecutor: ExecutorService? = null
-    private var previewView: PreviewView? = null
+    private val attachment = PreviewAttachment<PreviewView>()
+    private var previewView: PreviewView?
+        get() = attachment.view
+        set(value) { attachment.view = value }
     private var sessionId: String? = null
     private var startGeneration = 0
     private var currentConfig = CameraStartConfig()
@@ -61,165 +67,224 @@ class CameraController(
     fun lastFilterRecipe(): FilterRecipe = currentRecipe
     private var resolvedRotation: Int = Surface.ROTATION_0
 
-    fun attachPreview(view: PreviewView?) {
-        previewView = view
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var previewReady = false
+    private var observedView: PreviewView? = null
+    private var streamObserver: Observer<PreviewView.StreamState>? = null
+    private var watchdog: Runnable? = null
+    private var pendingStart: ((Result<CameraCapabilities>) -> Unit)? = null
+    private var closingEffect = false
+    private val stopWaiters = mutableListOf<() -> Unit>()
+    private val diagnosticEvents = ArrayDeque<Map<String, Any?>>()
+
+    fun activeSessionId(): String? = sessionId
+    fun diagnostics(): Map<String, Any?> = mapOf(
+        "sessionId" to sessionId, "generation" to startGeneration,
+        "filterId" to currentRecipe.id, "strength" to currentRecipe.strength,
+        "previewFirstFrame" to previewReady, "effectsDisabled" to effectsDisabled,
+        "events" to diagnosticEvents.toList(),
+    )
+    private fun record(code: String, reason: String) {
+        if (diagnosticEvents.size >= 48) diagnosticEvents.removeFirst()
+        diagnosticEvents.addLast(mapOf("timeMs" to System.currentTimeMillis(),
+            "sessionId" to sessionId, "filterId" to currentRecipe.id,
+            "strength" to currentRecipe.strength, "code" to code, "reason" to reason,
+            "previewFirstFrame" to previewReady))
     }
 
-    fun start(
-        config: CameraStartConfig,
-        callback: (Result<CameraCapabilities>) -> Unit,
-    ) {
-        if (sessionId != null) {
-            callback(Result.failure(IllegalStateException("SESSION_ACTIVE")))
+    fun attachPreview(view: PreviewView?) { previewView = view }
+    fun detachPreview(view: PreviewView) {
+        // An old Flutter PlatformView can dispose after the new one was attached.
+        if (!attachment.detach(view)) return
+        stopInternal()
+        previewView = null
+    }
+
+    fun start(config: CameraStartConfig, callback: (Result<CameraCapabilities>) -> Unit) {
+        val delivered = AtomicBoolean(false)
+        startAttempt(config, { result ->
+            if (delivered.compareAndSet(false, true)) callback(result)
+        }, PreviewRecoveryBudget())
+    }
+
+    private fun startAttempt(config: CameraStartConfig,
+        callback: (Result<CameraCapabilities>) -> Unit, budget: PreviewRecoveryBudget) {
+        if (closingEffect) {
+            val generation = startGeneration
+            stopWaiters.add {
+                if (generation == startGeneration) startAttempt(config, callback, budget)
+                else callback(Result.failure(IllegalStateException("START_CANCELLED")))
+            }
             return
+        }
+        if (sessionId != null || pendingStart != null) {
+            callback(Result.failure(IllegalStateException("SESSION_ACTIVE"))); return
         }
         val view = previewView
-        if (view == null) {
-            callback(Result.failure(IllegalStateException("PREVIEW_NOT_READY")))
-            return
+        if (view == null || view.width <= 0 || view.height <= 0) {
+            callback(Result.failure(IllegalStateException("PREVIEW_LAYOUT_NOT_READY"))); return
         }
-
-        if (view.width <= 0 || view.height <= 0) {
-            callback(Result.failure(IllegalStateException("PREVIEW_LAYOUT_NOT_READY")))
-            return
-        }
+        pendingStart = callback
+        previewReady = false
         val rotation = resolveRotation(config, view)
         val generation = ++startGeneration
         val future = ProcessCameraProvider.getInstance(context)
-        future.addListener(
-            {
-                if (generation != startGeneration || previewView !== view) {
-                    callback(Result.failure(IllegalStateException("START_CANCELLED")))
+        future.addListener({
+            if (generation != startGeneration || previewView !== view) return@addListener
+            try {
+                val cameraProvider = future.get()
+                provider = cameraProvider
+                val selector = if (config.lens == "front") CameraSelector.DEFAULT_FRONT_CAMERA
+                    else CameraSelector.DEFAULT_BACK_CAMERA
+                check(cameraProvider.hasCamera(selector)) { "CAMERA_NOT_AVAILABLE" }
+                val preview = Preview.Builder().setTargetRotation(rotation).build().also {
+                    it.setSurfaceProvider(view.surfaceProvider)
+                }
+                val capture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                    .setTargetRotation(rotation).build()
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setTargetRotation(rotation).build()
+                val executor = Executors.newSingleThreadExecutor()
+                analysisExecutor = executor
+                analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
+                val viewport = ViewPort.Builder(Rational(view.width, view.height), rotation).build()
+                val frames = PreviewFrameGate(generation, !effectsDisabled)
+                fun confirmReady() {
+                    if (generation != startGeneration || previewView !== view || camera == null ||
+                        !frames.ready || previewReady) return
+                    previewReady = true
+                    record("PREVIEW_FIRST_FRAME", "PreviewView streaming and output frame confirmed")
+                    val completion = pendingStart
+                    pendingStart = null
+                    completion?.invoke(Result.success(capabilities(camera!!, capture, config)))
+                }
+                fun recover(reason: String, glFailure: Boolean) {
+                    if (generation != startGeneration) return
+                    val oldSession = sessionId
+                    val completion = pendingStart ?: { outcome: Result<CameraCapabilities> ->
+                        onFrame(mapOf("previewRecovered" to true,
+                            "filterPreviewUnavailable" to effectsDisabled,
+                            "previousSessionId" to oldSession,
+                            "cameraRecovered" to outcome.isSuccess,
+                            "capabilities" to outcome.getOrNull()?.toMap()))
+                    }
+                    pendingStart = null
+                    val action = budget.next(effectsDisabled, glFailure)
+                    record(reason, "recovery=$action")
+                    onFrame(mapOf("previewRecovering" to true, "sessionId" to oldSession,
+                        "code" to reason, "action" to action.name))
+                    if (action == PreviewRecoveryBudget.Action.ORIGINAL) {
+                        effectsDisabled = true
+                        currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
+                    }
+                    stopInternal {
+                        if (startGeneration != generation + 1 || previewView !== view) {
+                            completion(Result.failure(IllegalStateException("START_CANCELLED")))
+                            return@stopInternal
+                        }
+                        if (action == PreviewRecoveryBudget.Action.FAIL) {
+                            record("PREVIEW_RECOVERY_EXHAUSTED", reason)
+                            completion(Result.failure(IllegalStateException(reason)))
+                        } else startAttempt(config, completion, budget)
+                    }
+                }
+                val effect = if (effectsDisabled) null else FilterPreviewEffect.create(context,
+                    currentRecipe,
+                    onFirstFrame = { mainExecutor.execute {
+                        if (generation == startGeneration) { frames.onGlFrame(generation); confirmReady() }
+                    } },
+                    onError = { error -> mainExecutor.execute {
+                        if (generation == startGeneration) recover(error.message ?: "GL_RUNTIME_FAILED", true)
+                    } })
+                previewEffect = effect
+                val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(capture)
+                    .addUseCase(analysis).setViewPort(viewport)
+                if (effect != null) group.addEffect(effect)
+                cameraProvider.unbindAll()
+                try {
+                    camera = cameraProvider.bindToLifecycle(lifecycleOwner, selector, group.build())
+                } catch (error: Exception) {
+                    recover("EFFECT_BIND_FAILED: ${error.message}", effect != null)
                     return@addListener
                 }
-                try {
-                    val cameraProvider = future.get()
-                    provider = cameraProvider
-                    val selector = if (config.lens == "front") {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
+                imageCapture = capture
+                imageAnalysis = analysis
+                currentConfig = config
+                resolvedRotation = rotation
+                sessionId = UUID.randomUUID().toString()
+                record("PREVIEW_BOUND", "awaiting real output; lens=${config.lens} ratio=${config.aspectRatio}")
+                val observer = Observer<PreviewView.StreamState> { state ->
+                    if (generation == startGeneration) {
+                        frames.onStreaming(generation, state == PreviewView.StreamState.STREAMING)
+                        confirmReady()
                     }
-                    if (!cameraProvider.hasCamera(selector)) {
-                        throw IllegalStateException("CAMERA_NOT_AVAILABLE")
-                    }
-
-                    val preview = Preview.Builder().setTargetRotation(rotation).build().also {
-                        it.setSurfaceProvider(view.surfaceProvider)
-                    }
-                    val capture = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                        .setTargetRotation(rotation)
-                        .build()
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setTargetRotation(rotation)
-                        .build()
-
-                    val executor = Executors.newSingleThreadExecutor()
-                    analysisExecutor = executor
-                    analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
-
-                    val viewPort = ViewPort.Builder(
-                        Rational(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1)),
-                        rotation,
-                    ).build()
-                    val effect = if (effectsDisabled) null else try {
-                        FilterPreviewEffect.create(context, currentRecipe) { _ ->
-                            mainExecutor.execute {
-                                if (generation == startGeneration && sessionId != null) {
-                                    effectsDisabled = true
-                                    stopInternal()
-                                    currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
-                                    start(config) { outcome ->
-                                        onFrame(mapOf("filterPreviewUnavailable" to true,
-                                            "cameraRecovered" to outcome.isSuccess,
-                                            "capabilities" to outcome.getOrNull()?.toMap()))
-                                    }
-                                }
-                            }
-                        }
-                    } catch (_: Exception) {
-                        effectsDisabled = true
-                        currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
-                        null
-                    }
-                    previewEffect = effect
-                    val group = UseCaseGroup.Builder()
-                        .addUseCase(preview).addUseCase(capture).addUseCase(analysis)
-                        .setViewPort(viewPort)
-                    if (effect != null) group.addEffect(effect)
-                    val useCaseGroup = group.build()
-
-                    cameraProvider.unbindAll()
-                    camera = try {
-                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
-                    } catch (bindingError: Exception) {
-                        if (effect == null) throw bindingError
-                        // An unsupported effect must not prevent original-camera use.
-                        effect.close()
-                        previewEffect = null
-                        effectsDisabled = true
-                        currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
-                        cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(lifecycleOwner, selector,
-                            UseCaseGroup.Builder().addUseCase(preview).addUseCase(capture)
-                                .addUseCase(analysis).setViewPort(viewPort).build())
-                    }
-                    imageCapture = capture
-                    imageAnalysis = analysis
-                    currentConfig = config
-                    resolvedRotation = rotation
-                    sessionId = UUID.randomUUID().toString()
-                    callback(Result.success(capabilities(camera!!, capture, config)))
-                } catch (exception: Exception) {
-                    stopInternal()
-                    callback(Result.failure(exception))
                 }
-            },
-            mainExecutor,
-        )
+                streamObserver = observer
+                observedView = view
+                view.previewStreamState.observe(lifecycleOwner, observer)
+                val boundAt = System.nanoTime()
+                val checkFrames = object : Runnable {
+                    override fun run() {
+                        if (generation != startGeneration) return
+                        val now = System.nanoTime()
+                        val last = previewEffect?.lastFrameNanos() ?: now
+                        if ((!previewReady && now - boundAt > 3_000_000_000L) ||
+                            (previewReady && (!frames.streaming || now - last > 3_000_000_000L))) {
+                            recover(if (previewReady) "PREVIEW_STALLED" else "PREVIEW_FIRST_FRAME_TIMEOUT", false)
+                        } else mainHandler.postDelayed(this, 1000)
+                    }
+                }
+                watchdog = checkFrames
+                mainHandler.postDelayed(checkFrames, 1000)
+                confirmReady()
+            } catch (error: Exception) {
+                val completion = pendingStart
+                pendingStart = null
+                stopInternal { completion?.invoke(Result.failure(error)) }
+            }
+        }, mainExecutor)
     }
 
-    fun stop() {
-        stopInternal()
-    }
+    fun stop(callback: () -> Unit = {}) { stopInternal(callback) }
 
-    /**
-     * setFilter 成功表示实时预览管线已经采用该配方；失败时保持上一次有效配方。
-     */
-    fun setFilter(
-        recipe: FilterRecipe,
-        callback: (Result<FilterRecipe>) -> Unit,
-    ) {
+    fun setFilter(recipe: FilterRecipe, callback: (Result<FilterRecipe>) -> Unit) {
+        val generation = startGeneration
+        val activeSession = sessionId
         val effect = previewEffect
-        if (sessionId != null && effect == null && recipe.id == FilterCatalog.ORIGINAL) {
-            currentRecipe = recipe
-            callback(Result.success(recipe))
-            return
+        if (activeSession == null) {
+            callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return
         }
-        if (sessionId == null || effect == null) {
-            callback(Result.failure(IllegalStateException("FILTER_NOT_ACTIVE")))
-            return
+        if (!previewReady) {
+            callback(Result.failure(IllegalStateException("PIPELINE_NOT_READY"))); return
         }
-        val applied = effect.updateRecipe(recipe)
-        if (!applied) {
-            callback(Result.failure(IllegalStateException("FILTER_APPLY_FAILED")))
-            return
+        if (effect == null && recipe.id == FilterCatalog.ORIGINAL) {
+            currentRecipe = recipe; callback(Result.success(recipe)); return
         }
-        val appliedRecipe = effect.lastRecipe()
-        currentRecipe = appliedRecipe
-        callback(Result.success(appliedRecipe))
+        if (effect == null) {
+            callback(Result.failure(IllegalStateException("GL_UNAVAILABLE"))); return
+        }
+        effect.updateRecipe(recipe) { outcome -> mainExecutor.execute {
+            if (generation != startGeneration || sessionId != activeSession || previewEffect !== effect) {
+                callback(Result.failure(IllegalStateException("SESSION_INVALIDATED")))
+            } else {
+                outcome.onSuccess { currentRecipe = it }
+                record(if (outcome.isSuccess) "FILTER_APPLIED" else "FILTER_FAILED",
+                    outcome.exceptionOrNull()?.message ?: "GL output adopted recipe")
+                callback(outcome)
+            }
+        } }
     }
 
-    fun isFilterPreviewActive(): Boolean = sessionId != null && previewEffect != null
+    fun isFilterPreviewActive(): Boolean = previewReady && sessionId != null && previewEffect != null
 
     fun capture(
         requestId: String,
         callback: (Result<Map<String, Any>>) -> Unit,
     ) {
         val activeSession = sessionId
-        if (activeSession == null) {
+        if (activeSession == null || !previewReady) {
             callback(Result.failure(IllegalStateException("NO_SESSION")))
             return
         }
@@ -379,13 +444,21 @@ class CameraController(
         previewView = null
     }
 
-    private fun stopInternal() {
+    private fun stopInternal(onStopped: () -> Unit = {}) {
         startGeneration++
+        previewReady = false
+        watchdog?.let { mainHandler.removeCallbacks(it) }
+        watchdog = null
+        streamObserver?.let { observer -> observedView?.previewStreamState?.removeObserver(observer) }
+        streamObserver = null
+        observedView = null
+        val completion = pendingStart
+        pendingStart = null
         provider?.unbindAll()
         imageAnalysis?.clearAnalyzer()
         analysisExecutor?.shutdown()
         analysisExecutor = null
-        previewEffect?.close()
+        val effect = previewEffect
         previewEffect = null
         imageCapture = null
         imageAnalysis = null
@@ -393,6 +466,19 @@ class CameraController(
         sessionId = null
         captureInFlight.set(false)
         completedCaptures.clear()
+        completion?.invoke(Result.failure(IllegalStateException("START_CANCELLED")))
+        if (effect == null) {
+            if (closingEffect) stopWaiters.add(onStopped) else onStopped()
+        } else {
+            closingEffect = true
+            stopWaiters.add(onStopped)
+            effect.close { mainExecutor.execute {
+                closingEffect = false
+                val callbacks = stopWaiters.toList()
+                stopWaiters.clear()
+                callbacks.forEach { it() }
+            } }
+        }
     }
 
     private fun capabilities(

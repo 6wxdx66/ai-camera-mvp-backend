@@ -29,7 +29,7 @@ class CameraPreviewView(
     override fun getView(): View = previewView
 
     override fun dispose() {
-        bridge.attachPreview(null)
+        bridge.detachPreview(previewView)
     }
 }
 

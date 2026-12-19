@@ -8,6 +8,8 @@ import 'package:photo_app/works/work_store.dart';
 import 'package:photo_app/camera/filter_controller.dart';
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
+import 'package:photo_app/works/work_review_page.dart';
 
 Map<String, dynamic> ack(Map<String, dynamic> v) => {
       ...v,
@@ -29,11 +31,15 @@ void main() {
   var listens = 0;
   var cancels = 0;
   Completer<Map<String, dynamic>>? captureGate;
+  Completer<Map<String, dynamic>>? startGate;
+  Map<String, dynamic> nativeRecipe = {};
   final focusCalls = <Map<dynamic, dynamic>>[];
 
   setUp(() {
     granted = false;
     captureGate = null;
+    startGate = null;
+    nativeRecipe = Map.of(cameraFilters.first.recipe);
     focusCalls.clear();
     failStart = false;
     starts = stops = listens = cancels = 0;
@@ -58,18 +64,41 @@ void main() {
           (call.arguments as Map).containsKey('focusX')) {
         focusCalls.add(call.arguments as Map);
       }
-      if (call.method == 'setFilter')
-        return ack(Map<String, dynamic>.from(call.arguments as Map));
+      if (call.method == 'getFilterCapabilities')
+        return cameraFilters
+            .map((f) => {
+                  'id': f.id,
+                  'name': f.name,
+                  'ready': true,
+                  'previewSupported': true,
+                  'defaultStrength': f.recipe['strength'],
+                  'version': 1,
+                  'thumbnail': f.thumbnail,
+                })
+            .toList();
+      if (call.method == 'setFilter') {
+        nativeRecipe = Map<String, dynamic>.from(call.arguments as Map);
+        return ack(nativeRecipe);
+      }
       if (call.method == 'start') {
         starts++;
         expect((call.arguments as Map)['lens'], 'back');
         if (failStart) throw PlatformException(code: 'CAMERA_START_FAILED');
-        return {'sessionId': 'test-$starts'};
+        if (startGate != null) return startGate!.future;
+        return {'sessionId': 'test-$starts', 'previewFirstFrame': true};
       }
       if (call.method == 'stop') stops++;
       if (call.method == 'capture') {
         if (captureGate != null) return captureGate!.future;
-        return {'path': File('test/fixtures/capture.jpg').absolute.path};
+        return {
+          'path': File('test/fixtures/capture.jpg').absolute.path,
+          'requestId': (call.arguments as Map)['requestId'],
+          'recipeId': nativeRecipe['id'],
+          'strength': nativeRecipe['strength'],
+          'filterRecipe': Map.of(nativeRecipe),
+          'filterAppliedToPreview': nativeRecipe['id'] != 'original',
+          'filterAppliedToCapture': false
+        };
       }
       return null;
     });
@@ -81,6 +110,165 @@ void main() {
     });
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  testWidgets(
+      'binding without a confirmed first frame never enables the shutter and can retry',
+      (tester) async {
+    granted = true;
+    startGate = Completer<Map<String, dynamic>>();
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump();
+    }
+    expect(starts, 1);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNull);
+    startGate!
+        .complete({'sessionId': 'bound-only', 'previewFirstFrame': false});
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+    }
+    expect(find.textContaining('未收到预览首帧确认'), findsOneWidget);
+    startGate = null;
+    await tester.tap(find.text('重试启动相机'));
+    for (var i = 0; i < 12; i++) {
+      await tester.pump();
+    }
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+      'custom filter survives repeated review returns; each photo copies its own recipe',
+      (tester) async {
+    granted = true;
+    final root = Directory('D:/DevTemp').createTempSync('w031-r2-review-');
+    final store = WorkStore(() async => root);
+    String? clipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData')
+        clipboard = call.arguments['text'] as String;
+      return null;
+    });
+    Future<void> settle() async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump();
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)));
+      }
+    }
+
+    await tester.pumpWidget(MaterialApp(
+        home: CameraPreviewPage(
+            returnPhoto: false,
+            workStore: store,
+            analysisBuilder: (_) =>
+                const Scaffold(body: Text('r2-analysis')))));
+    await settle();
+    await tester.tap(find.byTooltip('滤镜'));
+    await settle();
+    final savedIds = <String>[];
+    for (final item in [('胶片', 'film', 37.0), ('CCD', 'ccd', 82.0)]) {
+      await tester.tap(find.text(item.$1));
+      await settle();
+      final slider =
+          tester.widget<Slider>(find.byKey(const ValueKey('filter-strength')));
+      slider.onChanged!(item
+          .$3); // Leave the debounced request pending and immediately press shutter.
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('拍照'));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      });
+      await settle();
+      expect(find.byType(CameraPreviewPage), findsOneWidget);
+      await tester.runAsync(() async {
+        final records = await store.load();
+        final newest = records.first;
+        savedIds.add(newest.requestId);
+        expect(newest.metadata!['recipeId'], item.$2);
+        expect(newest.metadata!['strength'], closeTo(item.$3 / 100, .00001));
+        expect(newest.metadata!['filterAppliedToCapture'], isFalse);
+      });
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('最近一张照片'));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      });
+      await settle();
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkReviewPage), findsOneWidget);
+      expect(find.textContaining('当前显示：原片'), findsOneWidget);
+      expect(find.textContaining('${item.$3.round()}%'), findsOneWidget);
+      await tester.tap(find.byTooltip('复制本次拍摄数据'));
+      await settle();
+      final json = jsonDecode(clipboard!) as Map;
+      expect(json['requestId'], savedIds.last);
+      expect(json['recipeId'], item.$2);
+      expect(json['strength'], closeTo(item.$3 / 100, .00001));
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await settle();
+      await tester.pumpAndSettle();
+      await settle();
+      expect(find.text('强度 ${item.$3.round()}%'), findsOneWidget);
+      expect(
+          tester
+              .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+              .onPressed,
+          isNotNull);
+      expect(nativeRecipe['strength'], closeTo(item.$3 / 100, .00001));
+    }
+    expect(savedIds.toSet(), hasLength(2));
+    expect(starts, 3); // Cold start plus two returns, no manual lens switch.
+    tester.binding.channelBuffers.push(
+        'guangji/camera/events',
+        const StandardMethodCodec().encodeSuccessEnvelope({
+          'previewRecovered': true,
+          'cameraRecovered': true,
+          'previousSessionId': 'obsolete',
+          'capabilities': {'sessionId': 'obsolete'},
+        }),
+        (_) {});
+    tester.binding.channelBuffers.push(
+        'guangji/camera/events',
+        const StandardMethodCodec().encodeSuccessEnvelope({
+          'previewRecovering': true,
+          'sessionId': 'obsolete',
+        }),
+        (_) {});
+    await settle();
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    tester
+        .widget<Slider>(find.byKey(const ValueKey('filter-strength')))
+        .onChanged!(55);
+    await tester.tap(find.text('照片分析'));
+    await settle();
+    await tester.pumpAndSettle();
+    expect(find.text('r2-analysis'), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    await settle();
+    await tester.pumpAndSettle();
+    await settle();
+    expect(find.text('强度 55%'), findsOneWidget);
+    expect(nativeRecipe['strength'], .55);
+    expect(starts, 4);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+    root.deleteSync(recursive: true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('filter taps and strength drag never focus the preview',
       (tester) async {

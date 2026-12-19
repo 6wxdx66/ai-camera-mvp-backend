@@ -3,7 +3,12 @@ import 'package:material_ui/material_ui.dart';
 import 'filter_controller.dart';
 
 class FilterPanel extends StatelessWidget {
-  const FilterPanel({super.key, required this.controller, this.thumbnail});
+  const FilterPanel(
+      {super.key,
+      required this.controller,
+      this.thumbnail,
+      this.enabled = true});
+  final bool enabled;
   final FilterController controller;
   final String? thumbnail;
   @override
@@ -28,7 +33,7 @@ class FilterPanel extends StatelessWidget {
                               selected: controller.selectedId == filter.id,
                               child: InkWell(
                                   key: ValueKey('filter-${filter.id}'),
-                                  onTap: filter.available
+                                  onTap: enabled && filter.available
                                       ? () => controller.select(filter.id)
                                       : null,
                                   child: Container(
@@ -87,7 +92,7 @@ class FilterPanel extends StatelessWidget {
                         value: controller.percent.clamp(0, 100),
                         min: 0,
                         max: 100,
-                        onChanged: controller.setPercent,
+                        onChanged: enabled ? controller.setPercent : null,
                         onChangeEnd: (_) => controller.flush()),
                   ],
                   if (controller.applying)

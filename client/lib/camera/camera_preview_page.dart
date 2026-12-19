@@ -43,6 +43,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   bool _started = false;
   bool _permissionBusy = false;
   bool _inAnalysis = false;
+  bool _previewAttached = false;
+  int _viewEpoch = 0;
+  int _cameraGeneration = 0;
   final _controls = CameraControls();
   bool _controlsBusy = false;
   String? _expandedControl;
@@ -89,6 +92,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     }
     _rebindPending = false;
     _rebinding = true;
+    ++_cameraGeneration;
+    await _filters.flush();
     _calibrationTaps.clear();
     setState(() {
       _clearFocus();
@@ -123,11 +128,22 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Future<void> _copyTaps() async {
+    Map<String, dynamic> diagnostics;
+    try {
+      diagnostics = await CameraBridge.getDiagnostics();
+    } catch (error) {
+      diagnostics = {'diagnosticsError': error.toString()};
+    }
     await Clipboard.setData(ClipboardData(
         text: const JsonEncoder.withIndent('  ').convert({
       'coordinateSpace':
           'PreviewView display coordinates; logical px and normalized; native px derived using DPR',
       'taps': _calibrationTaps,
+      'cameraDiagnostics': diagnostics,
+      'flutterFilter': _filters.accepted,
+      'filterError': _filters.error,
+      'flutterFilterEvents': _filters.diagnostics,
+      'cameraError': _error,
     })));
     if (mounted)
       ScaffoldMessenger.of(context).showSnackBar(
@@ -280,13 +296,16 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         _permissionGranted = true;
         _error = null;
       });
+      if (_previewAttached && !_inAnalysis) await _startCamera();
     } else {
       setState(() => _error = '没有相机权限。请允许相机权限后再试。');
     }
   }
 
   Future<void> _startCamera() async {
-    if (_started) return;
+    if (_started || !_previewAttached || !_permissionGranted || _inAnalysis)
+      return;
+    final generation = ++_cameraGeneration;
     _beginWait('正在打开相机');
     _started = true;
     setState(() {
@@ -296,20 +315,39 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     try {
       await _eventSubscription?.cancel();
       _eventSubscription = null;
+      if (!mounted || generation != _cameraGeneration || _inAnalysis) return;
       final capabilities = await CameraBridge.start(
           lens: _controls.lens, aspectRatio: _controls.aspectRatio);
-      _controls.reset(capabilities);
-      await _loadFilterChoices();
-      if (widget.filterController == null) {
-        _filters.select(_filters.selectedId);
-        await _filters.flush();
+      if (!mounted || generation != _cameraGeneration) return;
+      if (capabilities['previewFirstFrame'] != true) {
+        throw StateError('未收到预览首帧确认');
       }
-      if (!mounted) return;
+      _controls.reset(capabilities);
+      if (capabilities['filterPreviewUnavailable'] == true) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('实时滤镜不可用，已恢复原色预览')));
+      }
+      await _loadFilterChoices();
+      if (!mounted || generation != _cameraGeneration) return;
+      await _filters.restore();
+      if (!mounted || generation != _cameraGeneration) return;
       setState(() {
         _starting = false;
       });
       _eventSubscription = CameraBridge.events.listen((event) {
-        if (!mounted || event['filterPreviewUnavailable'] != true) return;
+        if (!mounted || generation != _cameraGeneration) return;
+        if (event['previewRecovering'] == true) {
+          if (event['sessionId'] != null &&
+              event['sessionId'] != _controls.capabilities['sessionId']) return;
+          setState(() => _starting = true);
+          _beginWait('正在恢复相机预览');
+          return;
+        }
+        if (event['filterPreviewUnavailable'] != true &&
+            event['previewRecovered'] != true) return;
+        if (event['previousSessionId'] != null &&
+            event['previousSessionId'] != _controls.capabilities['sessionId'])
+          return;
         setState(() {
           _clearFocus();
           _calibrationTaps.clear();
@@ -321,19 +359,27 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
             _started = false;
             _error = '原色预览恢复失败，请重试启动相机';
           }
+          _starting = false;
         });
+        _endWait();
+        if (event['filterPreviewUnavailable'] == true) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('实时滤镜不可用，已尝试恢复原色预览')));
+        }
         _loadFilterChoices();
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _cameraGeneration) return;
       setState(() {
         _started = false;
         _starting = false;
         _error = '相机启动失败：${error.toString()}';
       });
     } finally {
-      _endWait();
-      _drainRebind();
+      if (mounted && generation == _cameraGeneration) {
+        _endWait();
+        _drainRebind();
+      }
     }
   }
 
@@ -349,6 +395,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _capturing = true;
     });
     try {
+      await _filters.flush();
+      if (!mounted) return;
       final requestId = CaptureRequest.newId();
       final snapshot = CaptureRequest.snapshot({
         'lens': _controls.lens,
@@ -359,7 +407,6 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         'createdAt': DateTime.now().toUtc().toIso8601String(),
         'calibrationTaps': _calibrationTaps,
       });
-      await _filters.flush();
       if (!_filters.synchronized) throw StateError('滤镜状态未确认，请恢复原色后再拍');
       snapshot['filterRecipe'] = _filters.accepted;
       final work = await (widget.workStore ?? WorkStore.instance)
@@ -368,6 +415,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         return {
           ...result,
           'captureContext': snapshot,
+          if (kDebugMode)
+            'flutterFilterEventsAtCapture': List.of(_filters.diagnostics),
           'calibrationTaps': snapshot['calibrationTaps']
         };
       });
@@ -409,7 +458,12 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     });
     if (switching) _beginWait('正在切换镜头');
     try {
+      if (switching) await _filters.flush();
       await action();
+      if (switching) {
+        await _loadFilterChoices();
+        await _filters.restore();
+      }
     } catch (error) {
       if (mounted)
         ScaffoldMessenger.of(context)
@@ -475,6 +529,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
 
   @override
   void dispose() {
+    ++_cameraGeneration;
     _filters.removeListener(_filterChanged);
     if (widget.filterController == null) _filters.dispose();
     _focusTimer?.cancel();
@@ -491,22 +546,42 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Future<void> _openSecondary(WidgetBuilder builder) async {
-    if (_inAnalysis || _capturing || _controlsBusy) return;
+    if (_inAnalysis || _capturing || _controlsBusy || _starting || _rebinding)
+      return;
+    setState(() => _controlsBusy = true);
+    // Keep AndroidView attached until its final filter write and native GL stop finish.
+    try {
+      await _filters.flush();
+      if (!mounted) return;
+      ++_cameraGeneration;
+      await _eventSubscription?.cancel();
+      _eventSubscription = null;
+      await CameraBridge.stop();
+    } catch (error) {
+      if (mounted) {
+        setState(() => _controlsBusy = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('相机暂停失败，请重试：$error')));
+      }
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       _clearFocus();
       _inAnalysis = true;
+      _previewAttached = false;
+      _started = false;
+      _starting = true;
+      _controlsBusy = false;
     });
-    await _eventSubscription?.cancel();
-    _eventSubscription = null;
-    await CameraBridge.stop();
-    if (!mounted) return;
-    _started = false;
     await Navigator.of(context).push(MaterialPageRoute(builder: builder));
     if (!mounted) return;
     setState(() {
       _inAnalysis = false;
       _starting = true;
       _error = null;
+      _permissionGranted = false;
+      ++_viewEpoch;
     });
     await _requestPermission(request: false);
     await _restoreRecent();
@@ -521,6 +596,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Widget _buildBody() {
+    final viewEpoch = _viewEpoch;
     if (_inAnalysis) return const SizedBox.expand();
     if (_error != null && !_permissionGranted) {
       return Center(
@@ -571,8 +647,12 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                             : 3 / 4),
                 child: Stack(fit: StackFit.expand, children: [
                   AndroidView(
+                    key: ValueKey('camera-preview-$viewEpoch'),
                     viewType: 'guangji/camera_preview',
                     onPlatformViewCreated: (_) {
+                      if (!mounted || viewEpoch != _viewEpoch || _inAnalysis)
+                        return;
+                      _previewAttached = true;
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         if (mounted && !_rebinding) _startCamera();
                       });
@@ -647,9 +727,10 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
               top: 8,
               right: 12,
               child: _compactButton(
-                  onPressed: _capturing || _inAnalysis || _controlsBusy
-                      ? null
-                      : _openAnalysis,
+                  onPressed:
+                      _capturing || _inAnalysis || _controlsBusy || _starting
+                          ? null
+                          : _openAnalysis,
                   child: const Text('照片分析',
                       style: TextStyle(color: Colors.white)))),
         Positioned(
@@ -702,8 +783,10 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
               bottom: 192,
               left: 12,
               right: 12,
-              child:
-                  FilterPanel(controller: _filters, thumbnail: _recent?.path)),
+              child: FilterPanel(
+                  controller: _filters,
+                  thumbnail: _recent?.path,
+                  enabled: _controlsEnabled)),
         if (_error != null)
           Center(
               child: Card(

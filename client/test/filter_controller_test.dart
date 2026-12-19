@@ -23,6 +23,75 @@ Map<String, dynamic> ack(Map<String, dynamic> v) => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+      'capability refresh preserves draft strength and restore uses the full accepted recipe',
+      () async {
+    final calls = <Map<String, dynamic>>[];
+    final c = FilterController(
+        choices: testChoices,
+        apply: (v) async {
+          calls.add(Map.of(v));
+          return ack(v);
+        });
+    c.select('test-film');
+    await c.flush();
+    c.setPercent(37);
+    c.updateChoices(testChoices);
+    await c.flush();
+    expect(c.percent, 37);
+    await c.restore();
+    expect(calls.last['id'], 'test-film');
+    expect(calls.last['strength'], .37);
+    expect(c.percent, 37);
+    c.dispose();
+  });
+  test(
+      'flush includes a draft created while it was awaiting an earlier native request',
+      () async {
+    final gate = Completer<Map<String, dynamic>>();
+    final c = FilterController(
+        choices: testChoices,
+        apply: (v) async => v['strength'] == .4 ? await gate.future : ack(v));
+    c.select('test-film');
+    await c.flush();
+    c.setPercent(40);
+    final flushed = c.flush();
+    await Future<void>.delayed(Duration.zero);
+    c.setPercent(83);
+    gate.complete(ack({...testFilm.recipe, 'strength': .4}));
+    await flushed;
+    expect(c.accepted['strength'], .83);
+    expect(c.applying, isFalse);
+    c.dispose();
+  });
+  test(
+      'pipeline not ready preserves native state and a subsequent selection can retry',
+      () async {
+    var ready = false;
+    final c = FilterController(
+        choices: testChoices,
+        apply: (v) async {
+          if (!ready)
+            throw PlatformException(
+                code: 'PIPELINE_NOT_READY',
+                message: 'no GL output',
+                details: {
+                  'preservedLastValid': true,
+                  'lastValid': cameraFiltersOriginal.recipe
+                });
+          return ack(v);
+        });
+    c.select('test-film');
+    await c.flush();
+    expect(c.selectedId, 'original');
+    expect(c.error, contains('PIPELINE_NOT_READY'));
+    ready = true;
+    c.select('test-film');
+    await c.flush();
+    expect(c.selectedId, 'test-film');
+    expect(c.error, isNull);
+    c.dispose();
+  });
   test('capability query fails closed and can be retried', () async {
     var fail = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

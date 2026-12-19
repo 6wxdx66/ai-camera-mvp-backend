@@ -23,9 +23,7 @@ import androidx.core.util.Consumer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
-import java.util.concurrent.TimeUnit
 import kotlin.math.floor
 
 /**
@@ -39,9 +37,14 @@ class LutPreviewProcessor(
     private val context: Context,
     initialRecipe: FilterRecipe,
     private val onFailure: (Throwable) -> Unit = {},
+    private val onFirstFrame: () -> Unit = {},
 ) : SurfaceProcessor {
     private val frameFailed = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val initialized = CountDownLatch(1)
+    @Volatile var lastFrameNanos: Long = 0L
+        private set
+    private var pendingRecipe: PendingRecipe? = null
+    private data class PendingRecipe(val recipe: FilterRecipe, val previous: FilterRecipe,
+        val deadline: Long, val callback: (Result<FilterRecipe>) -> Unit)
     @Volatile private var initReady = false
     @Volatile private var closed = false
     private val thread = HandlerThread("GuangjiLutPreview").apply { start() }
@@ -53,6 +56,7 @@ class LutPreviewProcessor(
     @Volatile private var intensity: Float = 0f
 
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+    private var displayAcquired = false
     private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglConfig: EGLConfig? = null
     private var eglPbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -92,13 +96,13 @@ class LutPreviewProcessor(
                 createIdentityLut()
                 applyRecipe(currentRecipe, loadLut = true)
                 initReady = true
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 initReady = false
-            } finally { initialized.countDown() }
+                onFailure(IllegalStateException("GL_INIT_FAILED: ${error.message}", error))
+            }
         }
     }
 
-    fun awaitInitialized(): Boolean = initialized.await(1500, TimeUnit.MILLISECONDS) && initReady
 
     override fun onInputSurface(request: SurfaceRequest) {
         if (closed) { request.willNotProvideSurface(); return }
@@ -117,7 +121,7 @@ class LutPreviewProcessor(
             inputSurfaceTexture = textureSurface
             inputSurface = surface
             textureSurface.setOnFrameAvailableListener(
-                { onFrameAvailable() },
+                { if (inputSurfaceTexture === textureSurface) onFrameAvailable() },
                 handler,
             )
             request.provideSurface(surface, executor) {
@@ -148,57 +152,61 @@ class LutPreviewProcessor(
                 0,
             )
             makeCurrent(outputEglSurface)
+            if (inputSurfaceTexture != null) onFrameAvailable()
         } catch (exception: Exception) {
             throw ProcessingException()
         }
     }
 
-    /** 阻塞到 GL 线程完成配方切换/ LUT 加载，setFilter 用它确认“已应用”。 */
-    fun updateRecipe(recipe: FilterRecipe): Boolean {
-        if (!thread.isAlive || closed || !initReady) return false
-        val latch = CountDownLatch(1)
-        // One atomic outcome prevents a late GL job accepting a timed-out write.
-        val outcome = java.util.concurrent.atomic.AtomicInteger(0)
-        val posted = handler.post {
-            val previous = currentRecipe
-            try {
-                if (outcome.get() == 2 || closed) return@post
-                check(outputEglSurface != EGL14.EGL_NO_SURFACE) { "PREVIEW_OUTPUT_NOT_READY" }
-                makeCurrent(outputEglSurface)
-                applyRecipe(recipe, loadLut = true)
-                if (!outcome.compareAndSet(0, 1)) applyRecipe(previous, loadLut = true)
-            } catch (_: Exception) {
-                outcome.compareAndSet(0, 2)
-                currentLutPath = null
-                try { applyRecipe(previous, loadLut = true) } catch (failure: Exception) {
-                    if (frameFailed.compareAndSet(false, true)) onFailure(failure)
-                }
-            } finally {
-                latch.countDown()
-            }
+    /** Never waits on Android main; confirms only after a frame with this recipe was swapped. */
+    fun updateRecipe(recipe: FilterRecipe, callback: (Result<FilterRecipe>) -> Unit) {
+        if (closed) { callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return }
+        if (!handler.post {
+            if (closed) { callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return@post }
+            if (!initReady) { callback(Result.failure(IllegalStateException("GL_INIT_FAILED"))); return@post }
+            if (pendingRecipe != null) { callback(Result.failure(IllegalStateException("FILTER_BUSY"))); return@post }
+            val pending = PendingRecipe(recipe, currentRecipe, System.nanoTime() + 1_000_000_000L, callback)
+            pendingRecipe = pending
+            handler.postDelayed({
+                if (pendingRecipe === pending) finishRecipe(pending,
+                    Result.failure(IllegalStateException(if (outputEglSurface == EGL14.EGL_NO_SURFACE)
+                        "PIPELINE_NOT_READY" else "FILTER_TIMEOUT")))
+            }, 1000)
+        }) callback(Result.failure(IllegalStateException("SESSION_INVALIDATED")))
+    }
+
+    private fun finishRecipe(pending: PendingRecipe, result: Result<FilterRecipe>) {
+        if (pendingRecipe !== pending) return
+        pendingRecipe = null
+        if (result.isFailure && !closed) {
+            try { applyRecipe(pending.previous, loadLut = true) }
+            catch (error: Exception) { onFailure(IllegalStateException("GL_ROLLBACK_FAILED", error)) }
         }
-        if (!posted) return false
-        if (!latch.await(1000, TimeUnit.MILLISECONDS)) outcome.compareAndSet(0, 2)
-        return outcome.get() == 1
+        pending.callback(result)
     }
 
     fun lastRecipe(): FilterRecipe = currentRecipe
 
-    fun close() {
-        if (closed) return
+    fun close(onClosed: () -> Unit = {}) {
+        if (closed) { onClosed(); return }
         closed = true
         handler.post {
             try {
                 if (eglContext != EGL14.EGL_NO_CONTEXT && eglPbuffer != EGL14.EGL_NO_SURFACE) makeCurrent(eglPbuffer)
+                pendingRecipe?.let { finishRecipe(it, Result.failure(IllegalStateException("SESSION_INVALIDATED"))) }
             } catch (_: Exception) {
-                // A lost context must not crash the HandlerThread during fallback.
+                // Lost EGL context: still release Java and EGL resources.
             } finally {
-                releaseInput()
-                releaseOutput()
-                releaseGl()
+                try {
+                    runCatching { releaseInput() }
+                    runCatching { releaseOutput() }
+                    runCatching { releaseGl() }
+                } finally {
+                    onClosed()
+                    thread.quitSafely()
+                }
             }
         }
-        thread.quitSafely()
     }
 
     private fun applyRecipe(recipe: FilterRecipe, loadLut: Boolean) {
@@ -217,12 +225,26 @@ class LutPreviewProcessor(
     }
 
     private fun onFrameAvailable() {
+        if (closed) return
         val texture = inputSurfaceTexture ?: return
-        val output = surfaceOutput ?: return
-        if (outputEglSurface == EGL14.EGL_NO_SURFACE) return
         try {
-            makeCurrent(outputEglSurface)
+            // Drain CameraX input even before an output exists; otherwise its buffer queue can stall.
+            makeCurrent(if (outputEglSurface == EGL14.EGL_NO_SURFACE) eglPbuffer else outputEglSurface)
             texture.updateTexImage()
+            if (texture.timestamp <= 0L) return
+            val output = surfaceOutput ?: return
+            if (outputEglSurface == EGL14.EGL_NO_SURFACE) return
+            makeCurrent(outputEglSurface)
+            val pending = pendingRecipe
+            if (pending != null) {
+                if (System.nanoTime() >= pending.deadline) {
+                    finishRecipe(pending, Result.failure(IllegalStateException("FILTER_TIMEOUT")))
+                } else try { applyRecipe(pending.recipe, loadLut = true) }
+                catch (error: Exception) {
+                    currentLutPath = null
+                    finishRecipe(pending, Result.failure(IllegalStateException("LUT_LOAD_FAILED: ${error.message}", error)))
+                }
+            }
             val inputMatrix = FloatArray(16)
             val updatedMatrix = FloatArray(16)
             texture.getTransformMatrix(inputMatrix)
@@ -258,7 +280,16 @@ class LutPreviewProcessor(
             GLES20.glDisableVertexAttribArray(texCoordHandle)
             check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "GL_DRAW_FAILED" }
             check(EGL14.eglSwapBuffers(eglDisplay, outputEglSurface)) { "GL_SWAP_FAILED" }
+            val first = lastFrameNanos == 0L
+            lastFrameNanos = System.nanoTime()
+            if (first) onFirstFrame()
+            pendingRecipe?.let { pending ->
+                if (lastFrameNanos >= pending.deadline) finishRecipe(pending,
+                    Result.failure(IllegalStateException("FILTER_TIMEOUT")))
+                else finishRecipe(pending, Result.success(currentRecipe))
+            }
         } catch (failure: Exception) {
+            pendingRecipe?.let { finishRecipe(it, Result.failure(IllegalStateException("GL_RUNTIME_FAILED", failure))) }
             if (frameFailed.compareAndSet(false, true)) onFailure(failure)
         }
     }
@@ -358,10 +389,14 @@ class LutPreviewProcessor(
 
     private fun ensureEgl() {
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) return
-        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        val version = IntArray(2)
-        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
-            throw IllegalStateException("eglInitialize failed")
+        synchronized(displayLock) {
+            eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            if (displayUsers == 0) {
+                val version = IntArray(2)
+                check(EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) { "GL_INIT_FAILED" }
+            }
+            displayUsers++
+            displayAcquired = true
         }
         val configAttribs = intArrayOf(
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
@@ -494,13 +529,15 @@ class LutPreviewProcessor(
     }
 
     private fun releaseOutput() {
-        surfaceOutput?.close()
+        val previous = surfaceOutput
         surfaceOutput = null
         outputSurface = null
         if (outputEglSurface != EGL14.EGL_NO_SURFACE) {
+            runCatching { makeCurrent(eglPbuffer) }
             EGL14.eglDestroySurface(eglDisplay, outputEglSurface)
             outputEglSurface = EGL14.EGL_NO_SURFACE
         }
+        previous?.close()
     }
 
     private fun releaseGl() {
@@ -508,6 +545,9 @@ class LutPreviewProcessor(
         if (program != 0) {
             GLES20.glDeleteProgram(program)
             program = 0
+        }
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         }
         if (eglPbuffer != EGL14.EGL_NO_SURFACE) {
             EGL14.eglDestroySurface(eglDisplay, eglPbuffer)
@@ -518,12 +558,21 @@ class LutPreviewProcessor(
             eglContext = EGL14.EGL_NO_CONTEXT
         }
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            EGL14.eglTerminate(eglDisplay)
-            eglDisplay = EGL14.EGL_NO_DISPLAY
+            EGL14.eglReleaseThread()
+            synchronized(displayLock) {
+                if (displayAcquired) {
+                    displayUsers--
+                    if (displayUsers == 0) EGL14.eglTerminate(eglDisplay)
+                    displayAcquired = false
+                }
+                eglDisplay = EGL14.EGL_NO_DISPLAY
+            }
         }
     }
 
     companion object {
+        private val displayLock = Any()
+        private var displayUsers = 0
         private val QUAD = floatArrayOf(
             -1f, -1f,
             1f, -1f,

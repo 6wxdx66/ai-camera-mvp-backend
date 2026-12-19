@@ -556,3 +556,15 @@ A 分支 codex/a-w023-calibration 从干净的 d252e378006435ca4de830918487d5be9
 仅修正 CompositionScorerTest.kt：旧场景明确命名并精确断言60及分量；新增充足边距/居中/零横滚的100分、远离目标/贴边/90°的0分、180组有效输入的0..100评分与0..1分量范围检查。保留88分样例和缺少主体返回null；未删除、跳过或弱化测试，未修改生产算法，原有未提交滤镜联调成果全部保留。
 本轮原生全量22/22通过（评分6/6），0 failures/errors/skipped；Flutter 25/25通过；analyze无问题；debug APK构建成功，四条命令退出码均0。日志为 calibration/builds/w031-r1-testfix-{native-tests,native-summary,test,analyze,build,results}.log；详细记录见 W03_1_R1_INTEGRATION.md。
 本轮构建仅写默认 build/app/outputs/flutter-apk/app-debug.apk，未覆盖已交付B的 calibration/builds/w031-r1-debug.apk，执行前后SHA-256均为7E9F0D331CC0F216ED4C3A5D5F76D5BCA0B1F8CD035293E06EDEE91728EAE500。无需换包，真机待验项目保持原状态。未提交或推送，仍停在W03.1-R1。
+
+## 2026-12-19 W03.1-R2 实时滤镜稳定性与黑屏修复（电脑端完成，待 B）
+
+开始时 A 分支 codex/a-w023-calibration 干净，HEAD c6425bff208a97720742d1023a459b1b073f82f8。已读 D:/QQFiles/胶片.docx 两份JSON，并用本机现有ffmpeg检查所给录屏关键帧：00:05滤镜失败提示、01:30原图回看、01:34至01:48黑屏、01:50切镜恢复均能确认。标为CCD的JSON原生与Flutter快照均为original=0，现有证据不能区分此前应用/恢复问题或人工标注错误，不能直接认定复制串图。
+
+源码确认并修复：旧PlatformView销毁无条件清空新预览、stop未等GL释放、无输出时不消费输入纹理、绑定即假定就绪、主线程等待GL、重启按ID选择重置强度、能力刷新取消草稿、flush遗漏等待中产生的新草稿。R2等待PreviewView流与有效GL输出首帧；缺帧有限同配方重绑再原色回退，真实GL失败直接回原色；会话/视图代次隔离旧回调。离页先flush和stop，完成后再移除视图。配方与原生快门回调不一致时不新增作品。
+
+debug回看显示实际滤镜、强度、requestId短标识、预览应用状态及“原片”。取景页原有右侧复制点按图标同时复制相机与Flutter诊断；照片JSON固定该作品的配方、应用序号和拍摄诊断。正常页面没有新增常驻调试面板，仍只保存原片及配方，filterAppliedToCapture=false。
+
+电脑结果：pub get成功；Flutter31/31通过（保留原25项）；原生30/30通过（保留原22项，0失败/错误/跳过）；analyze无问题；debug构建成功。资源逐字节匹配，Android Debug v2签名通过且与R1同证书。新包 calibration/builds/w031-r2-debug.apk，SHA-256 41ADD492CB4BD77C0853EC0B63C45DC17A6D4C396F26E4B2E84D27853709D722。R1包及其SHA-256保持不变。
+
+日志 calibration/builds/w031-r2-{pub,test,analyze,native-tests,native-summary,build,results,assets,signature,package}.log。详细定位、修改文件和可转发B的复测消息见 [W03_1_R2_STABILITY.md](W03_1_R2_STABILITY.md)。实际荣耀设备黑屏消除情况、实时视觉及GL资源稳定性待B复验；坐标≤3%与前摄六组待验状态保留。本次未提交或推送，停在W03.1-R2，不进入W03.2。

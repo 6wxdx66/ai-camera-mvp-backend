@@ -18,21 +18,19 @@ class FilterPreviewEffect private constructor(
     executor: Executor,
     onError: Consumer<Throwable>,
 ) : CameraEffect(CameraEffect.PREVIEW, executor, processor, onError) {
-    fun updateRecipe(recipe: FilterRecipe): Boolean = processor.updateRecipe(recipe)
+    fun updateRecipe(recipe: FilterRecipe, callback: (Result<FilterRecipe>) -> Unit) = processor.updateRecipe(recipe, callback)
     fun lastRecipe(): FilterRecipe = processor.lastRecipe()
-    fun close() = processor.close()
+    fun close(onClosed: () -> Unit = {}) = processor.close(onClosed)
+    fun lastFrameNanos(): Long = processor.lastFrameNanos
 
     companion object {
         fun create(
             context: Context,
             initialRecipe: FilterRecipe,
+            onFirstFrame: () -> Unit = {},
             onError: (Throwable) -> Unit = {},
         ): FilterPreviewEffect {
-            val processor = LutPreviewProcessor(context.applicationContext, initialRecipe, onError)
-            if (!processor.awaitInitialized()) {
-                processor.close()
-                throw IllegalStateException("GL_INIT_FAILED")
-            }
+            val processor = LutPreviewProcessor(context.applicationContext, initialRecipe, onError, onFirstFrame)
             return FilterPreviewEffect(
                 processor = processor,
                 executor = processor.executor,

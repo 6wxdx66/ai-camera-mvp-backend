@@ -38,6 +38,12 @@ class CameraBridge {
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
 
+  static Future<Map<String, dynamic>> getDiagnostics() async {
+    final data =
+        await _channel.invokeMapMethod<String, dynamic>('getDiagnostics');
+    return data ?? {};
+  }
+
   static Future<Map<String, dynamic>> setControls({
     double? zoom,
     int? exposure,

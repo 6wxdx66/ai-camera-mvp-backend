@@ -78,6 +78,17 @@ class FilterController extends ChangeNotifier {
   String? error;
   double? _draftPercent;
   bool synchronized = true;
+  final List<Map<String, dynamic>> diagnostics = [];
+  void _record(String code, Map<String, dynamic> values) {
+    if (!kDebugMode) return;
+    if (diagnostics.length >= 32) diagnostics.removeAt(0);
+    diagnostics.add({
+      'time': DateTime.now().toUtc().toIso8601String(),
+      'code': code,
+      ...values
+    });
+  }
+
   Map<String, dynamic> get accepted => Map.unmodifiable(_accepted);
   String get selectedId => _accepted['id'] as String;
   double get percent =>
@@ -90,15 +101,15 @@ class FilterController extends ChangeNotifier {
   void updateChoices(List<FilterChoice> next) {
     if (next.isEmpty || _disposed) return;
     final oldSelected = selectedId;
-    _timer?.cancel();
-    _timer = null;
-    _draftPercent = null;
     choices = List.of(next);
     bool allowed(String? id) =>
         id == null || next.any((f) => f.id == id && f.available);
     if (!allowed(oldSelected) ||
         !allowed(_wanted?['id'] as String?) ||
         !allowed(_inFlightId)) {
+      _timer?.cancel();
+      _timer = null;
+      _draftPercent = null;
       _queue(Map.of(cameraFilters.first.recipe));
     }
     _notify();
@@ -126,17 +137,27 @@ class FilterController extends ChangeNotifier {
   }
 
   Future<void> flush() async {
-    if (_timer != null) {
-      _timer!.cancel();
-      _timer = null;
-      _queue({..._accepted, 'strength': _draftPercent! / 100});
-    }
-    while (_runner != null) {
-      await _runner;
+    while (_timer != null || _runner != null) {
+      if (_timer != null) {
+        _timer!.cancel();
+        _timer = null;
+        _queue({..._accepted, 'strength': _draftPercent! / 100});
+      }
+      final running = _runner;
+      if (running != null) await running;
     }
   }
 
+  /// Rebind the accepted full recipe, including user strength, without selecting defaults.
+  Future<void> restore() async {
+    await flush();
+    _queue(Map.of(_accepted));
+    await flush();
+  }
+
   void _queue(Map<String, dynamic> recipe) {
+    _record(
+        'FILTER_REQUEST', {'id': recipe['id'], 'strength': recipe['strength']});
     _revision++;
     _wanted = recipe;
     error = null;
@@ -170,12 +191,19 @@ class FilterController extends ChangeNotifier {
           throw StateError('原生没有确认滤镜配方');
         }
         if (revision == _revision) {
+          _record('FILTER_CONFIRMED', result);
           _accepted = Map.of(result);
           error = null;
           _draftPercent = null;
           synchronized = true;
         }
       } catch (failure) {
+        _record('FILTER_FAILURE', {
+          'reason': failure.toString(),
+          if (failure is PlatformException) 'details': failure.details,
+          'id': recipe['id'],
+          'strength': recipe['strength']
+        });
         if (revision == _revision) {
           final details = failure is PlatformException && failure.details is Map
               ? failure.details as Map
@@ -190,7 +218,8 @@ class FilterController extends ChangeNotifier {
               (nativeLast['strength'] as num) <= 1) {
             _accepted = Map<String, dynamic>.from(nativeLast);
             synchronized = true;
-            error = '滤镜未应用，已保留原生有效状态';
+            error =
+                '${failure is PlatformException ? failure.code : 'FILTER_APPLY_FAILED'}：滤镜未应用，已保留原生有效状态';
             _draftPercent = null;
             _notify();
             continue;

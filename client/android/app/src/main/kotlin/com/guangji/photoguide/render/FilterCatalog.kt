@@ -22,6 +22,7 @@ data class FilterInfo(
 )
 
 object FilterCatalog {
+    private val readyCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     const val ORIGINAL = "original"
 
     val filters: List<FilterInfo> = listOf(
@@ -135,9 +136,10 @@ object FilterCatalog {
     /** 原色始终可用；滤镜必须有 LUT、校验值匹配，并有缩略图。 */
     fun isReady(context: Context, info: FilterInfo): Boolean {
         if (info.id == ORIGINAL || info.lut == null) return true
-        if (!hasAsset(context, info.lut) || !hasAsset(context, info.thumbnail)) return false
-        if (info.lutSha256 == null) return true
-        return info.lutSha256.equals(sha256(context, info.lut), ignoreCase = true)
+        return readyCache.getOrPut("${info.id}:${info.version}:${info.lutSha256}") {
+            hasAsset(context, info.lut) && hasAsset(context, info.thumbnail) &&
+                (info.lutSha256 == null || info.lutSha256.equals(sha256(context, info.lut), ignoreCase = true))
+        }
     }
 
     /** 能力查询：A 只启用 ready + previewSupported 的条目。 */

@@ -41,6 +41,11 @@ class CameraBridge(
     private val captureRecipes = mutableMapOf<String, FilterRecipe>()
     private val capturePreviewFlags = mutableMapOf<String, Boolean>()
     private var filterApplySequence = 0
+    private val resourceExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val captureSequences = mutableMapOf<String, Int>()
+    private val captureDiagnostics = mutableMapOf<String, Map<String, Any?>>()
+    private val debugEnabled get() = activity.applicationInfo.flags and
+        android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     private val controller = CameraController(
         context = activity.applicationContext,
@@ -48,7 +53,7 @@ class CameraBridge(
         onFrame = { event ->
             mainHandler.post {
                 // Recovery can finish before Dart attaches its event listener.
-                if (event["filterPreviewUnavailable"] == true && eventSink == null) {
+                if ((event["filterPreviewUnavailable"] == true || event["previewRecovered"] == true) && eventSink == null) {
                     pendingFilterRecovery = event
                 }
                 eventSink?.success(event)
@@ -65,6 +70,8 @@ class CameraBridge(
         controller.attachPreview(view)
     }
 
+    fun detachPreview(view: PreviewView) { controller.detachPreview(view) }
+
     override fun onMethodCall(
         call: MethodCall,
         result: MethodChannel.Result,
@@ -72,21 +79,32 @@ class CameraBridge(
         when (call.method) {
             "start" -> start(call, result)
             "stop" -> {
-                controller.stop()
-                pendingFilterRecovery = null
-                captureRecipes.clear()
-                capturePreviewFlags.clear()
-                result.success(null)
+                controller.stop {
+                    pendingFilterRecovery = null
+                    captureRecipes.clear()
+                    capturePreviewFlags.clear()
+                    captureSequences.clear()
+                    captureDiagnostics.clear()
+                    result.success(null)
+                }
             }
             "capture" -> capture(call, result)
             "setControls" -> setControls(call, result)
             "setFilter" -> setFilter(call, result)
-            "getFilterCapabilities" -> {
-                filterRecipe = controller.lastFilterRecipe()
-                result.success(FilterCatalog.capabilities(activity.applicationContext).map { info ->
-                    info + mapOf("previewSupported" to (info["id"] == FilterCatalog.ORIGINAL ||
-                        (info["previewSupported"] == true && controller.isFilterPreviewActive())))
-                })
+            "getDiagnostics" -> result.success(if (debugEnabled) controller.diagnostics() +
+                mapOf("applySequence" to filterApplySequence, "lastValid" to controller.lastFilterRecipe().toMap()) else emptyMap<String, Any>())
+            "getFilterCapabilities" -> resourceExecutor.execute {
+                try {
+                    val catalog = FilterCatalog.capabilities(activity.applicationContext)
+                    mainHandler.post {
+                        filterRecipe = controller.lastFilterRecipe()
+                        result.success(catalog.map { info -> info + mapOf("previewSupported" to
+                            (info["id"] == FilterCatalog.ORIGINAL ||
+                                (info["previewSupported"] == true && controller.isFilterPreviewActive()))) })
+                    }
+                } catch (error: Exception) { mainHandler.post {
+                    result.error("FILTER_RESOURCE_CHECK_FAILED", error.message, null)
+                } }
             }
             "renderPhoto" -> renderPhoto(call, result)
             else -> result.notImplemented()
@@ -105,7 +123,9 @@ class CameraBridge(
         )
         controller.start(config) { outcome ->
             outcome.fold(
-                onSuccess = { result.success(it.toMap()) },
+                onSuccess = { result.success(it.toMap() + mapOf("previewFirstFrame" to true,
+                    "filterRecipe" to controller.lastFilterRecipe().toMap(),
+                    "filterPreviewUnavailable" to (controller.diagnostics()["effectsDisabled"] == true))) },
                 onFailure = {
                     result.error(
                         "CAMERA_START_FAILED",
@@ -132,6 +152,8 @@ class CameraBridge(
             controller.isFilterPreviewActive() &&
                 recipeAtShutter.id != FilterCatalog.ORIGINAL
         }
+        val sequence = captureSequences.getOrPut(requestId) { filterApplySequence }
+        val diagnostics = captureDiagnostics.getOrPut(requestId) { controller.diagnostics() + mapOf("applySequence" to sequence) }
         controller.capture(requestId) { outcome ->
             outcome.fold(
                 onSuccess = { payload ->
@@ -144,6 +166,8 @@ class CameraBridge(
                     enriched["filterAppliedToCapture"] = false
                     enriched["originalPath"] = payload["path"]
                     enriched["renderedPath"] = null
+                    enriched["applySequence"] = sequence
+                    if (debugEnabled) enriched["diagnosticsAtCapture"] = diagnostics
                     result.success(enriched)
                 },
                 onFailure = {
@@ -153,65 +177,47 @@ class CameraBridge(
         }
     }
 
-    private fun setFilter(
-        call: MethodCall,
-        result: MethodChannel.Result,
-    ) {
+    private fun setFilter(call: MethodCall, result: MethodChannel.Result) {
         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
         val rawId = args["id"]?.toString() ?: FilterCatalog.ORIGINAL
         val info = FilterCatalog.find(rawId)
-        filterRecipe = controller.lastFilterRecipe()
-        val failureDetails = mapOf(
-            "lastValid" to filterRecipe.toMap(),
-            "preservedLastValid" to true,
-        )
-        if (info == null) {
-            result.error("UNKNOWN_FILTER", "unknown filter id: $rawId", failureDetails)
-            return
+        fun fail(code: String, reason: String, preserved: Boolean = true) {
+            result.error(code, reason, mapOf("lastValid" to controller.lastFilterRecipe().toMap(),
+                "preservedLastValid" to preserved, "sessionId" to controller.activeSessionId(),
+                "applySequence" to filterApplySequence, "reason" to reason))
         }
+        if (info == null) { fail("UNKNOWN_FILTER", "unknown filter id: $rawId"); return }
         val strength = (args["strength"] as? Number)?.toFloat()
-            ?: (args["intensity"] as? Number)?.toFloat()
-            ?: info.defaultStrength
-        if (!strength.isFinite()) {
-            result.error("INVALID_STRENGTH", "strength must be finite", failureDetails)
-            return
+            ?: (args["intensity"] as? Number)?.toFloat() ?: info.defaultStrength
+        if (!strength.isFinite() || strength !in 0f..1f) {
+            fail("INVALID_STRENGTH", "strength must be finite and in 0..1"); return
         }
-        if (!FilterCatalog.isReady(activity.applicationContext, info) ||
-            !info.previewSupported) {
-            result.error(
-                "FILTER_NOT_READY",
-                "filter resources are not ready: ${info.id}",
-                failureDetails,
-            )
-            return
-        }
-        val target = FilterCatalog.recipeFor(info.id, strength)
-        val lastValid = filterRecipe
-        controller.setFilter(target) { outcome ->
-            outcome.fold(
-                onSuccess = { applied ->
-                    filterRecipe = applied
-                    filterApplySequence++
-                    result.success(
-                        applied.toMap() + mapOf(
-                            "applied" to true,
-                            "previewApplied" to (applied.id != FilterCatalog.ORIGINAL),
-                            "applySequence" to filterApplySequence,
-                            "lastValid" to lastValid.toMap(),
-                        ),
-                    )
-                },
-                onFailure = { error ->
-                    result.error(
-                        "FILTER_APPLY_FAILED",
-                        error.message ?: "filter pipeline is not active",
-                        mapOf(
-                            "lastValid" to lastValid.toMap(),
-                            "preservedLastValid" to true,
-                        ),
-                    )
-                },
-            )
+        val expectedSession = controller.activeSessionId()
+        resourceExecutor.execute {
+            val ready = try { FilterCatalog.isReady(activity.applicationContext, info) } catch (_: Exception) { false }
+            mainHandler.post {
+                if (expectedSession != controller.activeSessionId()) {
+                    fail("SESSION_INVALIDATED", "session changed during resource verification", false)
+                } else if (!ready || !info.previewSupported) {
+                    fail("FILTER_NOT_READY", "LUT or thumbnail missing or checksum mismatch: ${info.id}")
+                } else {
+                    val lastValid = controller.lastFilterRecipe()
+                    controller.setFilter(FilterCatalog.recipeFor(info.id, strength)) { outcome ->
+                        outcome.fold(onSuccess = { applied ->
+                            filterRecipe = applied
+                            filterApplySequence++
+                            result.success(applied.toMap() + mapOf("applied" to true,
+                                "previewApplied" to (applied.id != FilterCatalog.ORIGINAL && controller.isFilterPreviewActive()),
+                                "applySequence" to filterApplySequence, "sessionId" to controller.activeSessionId(),
+                                "lastValid" to lastValid.toMap()))
+                        }, onFailure = { error ->
+                            val code = error.message?.substringBefore(':') ?: "FILTER_APPLY_FAILED"
+                            fail(code, error.message ?: "filter application failed",
+                                code != "SESSION_INVALIDATED" && !code.startsWith("GL_"))
+                        })
+                    }
+                }
+            }
         }
     }
 
@@ -269,6 +275,7 @@ class CameraBridge(
 
     fun dispose() {
         controller.dispose()
+        resourceExecutor.shutdown()
         pendingFilterRecovery = null
         eventSink = null
         methodChannel.setMethodCallHandler(null)

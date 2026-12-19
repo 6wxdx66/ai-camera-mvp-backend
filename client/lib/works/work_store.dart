@@ -36,6 +36,18 @@ class WorkStore {
           throw StateError('拍照配置已变化：$key，请重新拍摄');
         }
       }
+      final expected = context['filterRecipe'];
+      final actual = result['filterRecipe'];
+      if (expected is Map && actual is Map) {
+        if (expected['id'] != actual['id'] ||
+            expected['version'] != actual['version'] ||
+            ((expected['strength'] as num).toDouble() -
+                        (actual['strength'] as num).toDouble())
+                    .abs() >
+                0.00001) {
+          throw StateError('拍摄滤镜与快门确认不一致，请重新拍摄');
+        }
+      }
     }
     final path = result['path'] as String?;
     if (path == null || path.isEmpty) throw StateError('没有拿到照片路径');

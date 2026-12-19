@@ -47,7 +47,9 @@ data class Lut3D(
     }
 
     companion object {
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Lut3D>()
         fun load(context: Context, path: String): Lut3D {
+            cache[path]?.let { return it }
             val lines = FilterCatalog.openAsset(context, path).bufferedReader().useLines { it.toList() }
             var size = 0
             val values = ArrayList<Float>()
@@ -81,7 +83,7 @@ data class Lut3D(
                 green[i] = values[i * 3 + 1]
                 blue[i] = values[i * 3 + 2]
             }
-            return Lut3D(size, red, green, blue)
+            return Lut3D(size, red, green, blue).also { cache[path] = it }
         }
     }
 }

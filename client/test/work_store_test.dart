@@ -7,6 +7,28 @@ import 'package:photo_app/works/work_review_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('a native recipe mismatch cannot save a misleading work', () async {
+    final root = await Directory('D:/DevTemp').createTemp('w031-r2-mismatch-');
+    final store = WorkStore(() async => root);
+    await expectLater(
+        store.capture(
+            'r2-fixed',
+            () async => {
+                  'requestId': 'r2-fixed',
+                  'path': File('test/fixtures/capture.jpg').absolute.path,
+                  'filterRecipe': {
+                    'id': 'original',
+                    'strength': 0.0,
+                    'version': 1
+                  },
+                  'captureContext': {
+                    'filterRecipe': {'id': 'ccd', 'strength': .82, 'version': 1}
+                  },
+                }),
+        throwsStateError);
+    expect(await store.load(), isEmpty);
+    await root.delete(recursive: true);
+  });
   test('native session/config mismatch cannot add a work', () async {
     final root = await Directory('D:/DevTemp').createTemp('r1-mismatch-');
     final store = WorkStore(() async => root);

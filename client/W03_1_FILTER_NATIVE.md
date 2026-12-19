@@ -139,3 +139,9 @@ GL 初始化、绑定及绘帧失败时加入原色回退；Surface 回调按实
 最终三份正式 LUT/缩略图在 APK 内逐字节匹配。Flutter 25/25、analyze 零问题、APK 和 v2 签名通过。原生滤镜新增3/3通过；全量原生19项中有1项原有构图评分测试失败（预期100/实际60），详见集成报告。APK calibration/builds/w031-r1-debug.apk，回看仍为原片，未实现滤镜成片导出。
 
 补记（2026-12-19）：上述首次接入的唯一失败项已按 lib/domain/README.md 正式公式修正测试预期，生产算法未变；补充100分、0分及180组有效输入范围验证，保留缺主体null。原生全量现为22/22通过，评分6/6；Flutter25/25、analyze零问题、debug构建成功。日志 w031-r1-testfix-*.log，详细原因见集成报告的“遗留测试修正复验”。已发B的w031-r1-debug.apk未覆盖，SHA-256不变，不需要更换测试包；所有真机待验项保留，未提交/推送。
+
+## 10. W03.1-R2 稳定性接入（2026-12-19）
+
+本轮接入变更及真机证据见 [W03_1_R2_STABILITY.md](W03_1_R2_STABILITY.md)。start现在只在PreviewView STREAMING且effect已输出有效输入帧后返回previewFirstFrame=true；stop等待GL关闭完成，旧视图按实例解除，旧会话回调不能启动/确认新会话。GL初始化和setFilter改为异步，setFilter成功需真实绘帧确认；资源校验与LUT解析缓存复用。首次缺帧最多一次同配方重绑，再原色回退；真实GL失败直接回退，失败不会无限重启。
+失败回执细分PIPELINE_NOT_READY/FILTER_TIMEOUT/SESSION_INVALIDATED/GL与LUT错误，并保留lastValid、preservedLastValid、sessionId、applySequence与原因。debug getDiagnostics和拍摄快照提供首帧/恢复/滤镜诊断，Flutter右侧原有复制入口可获取，无需adb。原片回看显示真实配方与应用标志，不新增导出能力。
+原生30/30、Flutter31/31通过，analyze无问题，构建和同R1证书的v2签名通过。新包w031-r2-debug.apk，R1包保留；实际黑屏修复与设备GL稳定性仍待荣耀X50i+真机确认。未提交/推送，不进入W03.2。
