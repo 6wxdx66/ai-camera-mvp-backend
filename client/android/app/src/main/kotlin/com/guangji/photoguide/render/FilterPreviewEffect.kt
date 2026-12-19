@@ -22,6 +22,7 @@ class FilterPreviewEffect private constructor(
     fun lastRecipe(): FilterRecipe = processor.lastRecipe()
     fun close(onClosed: () -> Unit = {}) = processor.close(onClosed)
     fun lastFrameNanos(): Long = processor.lastFrameNanos
+    fun performance(): Map<String,Any?> = processor.performance
 
     companion object {
         fun create(

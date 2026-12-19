@@ -1,8 +1,6 @@
 package com.guangji.photoguide.render
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -11,7 +9,6 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.opengl.GLUtils
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
@@ -42,6 +39,13 @@ class LutPreviewProcessor(
     private val frameFailed = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile var lastFrameNanos: Long = 0L
         private set
+    @Volatile var performance: Map<String,Any?> = emptyMap()
+        private set
+    private val requestSequence=java.util.concurrent.atomic.AtomicInteger()
+    private var initialRecipeReady=initialRecipe.lut == null
+    private var firstFrameReported=false
+    private data class GlLut(val id: Int,val size: Int)
+    private val textures=ContextResources<String,GlLut> { GLES20.glDeleteTextures(1,intArrayOf(it.id),0) }
     private var pendingRecipe: PendingRecipe? = null
     private data class PendingRecipe(val recipe: FilterRecipe, val previous: FilterRecipe,
         val deadline: Long, val callback: (Result<FilterRecipe>) -> Unit)
@@ -99,7 +103,18 @@ class LutPreviewProcessor(
                 ensureEgl()
                 createProgram()
                 createIdentityLut()
-                applyRecipe(currentRecipe, loadLut = true)
+                if (initialRecipe.lut == null) applyRecipe(initialRecipe, loadLut = true)
+                else PreparedLuts.request(context,initialRecipe.lut).future.whenComplete { _,error ->
+                    handler.post {
+                        if (closed) return@post
+                        if (error != null) onFailure(IllegalStateException("LUT_LOAD_FAILED",error))
+                        else try {
+                            applyRecipe(initialRecipe,true)
+                            initialRecipeReady=true
+                            if (inputSurfaceTexture != null) onFrameAvailable()
+                        } catch(failure: Exception) { onFailure(failure) }
+                    }
+                }
                 initReady = true
             } catch (error: Exception) {
                 initReady = false
@@ -163,32 +178,58 @@ class LutPreviewProcessor(
         }
     }
 
-    /** Never waits on Android main; confirms only after a frame with this recipe was swapped. */
+    /** CPU preparation runs separately; a successful callback still requires an actual GL frame. */
     fun updateRecipe(recipe: FilterRecipe, callback: (Result<FilterRecipe>) -> Unit) {
+        val sequence=requestSequence.incrementAndGet()
+        val requestedAt=System.nanoTime()
+        fun submit(hit: Boolean, prepared: PreparedLut?, error: Throwable?, shared: Boolean = hit) {
+            val cpuReadyAt=System.nanoTime()
+            if (closed) { callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return }
+            val posted=handler.post {
+                if (closed || sequence != requestSequence.get()) {
+                    callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return@post
+                }
+                performance=mapOf("requestSequence" to sequence,"cpuCacheHit" to hit,"sharedLoadHit" to shared,
+                    "firstLoad" to !hit,"resourceReadMs" to (if(hit) 0.0 else prepared?.readMs),
+                    "parseMs" to (if(hit) 0.0 else prepared?.parseMs),
+                    "cpuPrepareMs" to (if(hit) 0.0 else prepared?.prepareMs),
+                    "cpuWaitMs" to (cpuReadyAt-requestedAt)/1e6,
+                    "glQueueWaitMs" to (System.nanoTime()-cpuReadyAt)/1e6,"expired" to false)
+                if (error != null) { callback(Result.failure(IllegalStateException("LUT_LOAD_FAILED",error))); return@post }
+                if (!initReady) { callback(Result.failure(IllegalStateException("GL_INIT_FAILED"))); return@post }
+                if (pendingRecipe != null) { callback(Result.failure(IllegalStateException("FILTER_BUSY"))); return@post }
+                val pending=PendingRecipe(recipe,currentRecipe,requestedAt+1_000_000_000L,callback)
+                pendingRecipe=pending
+                val remaining=(pending.deadline-System.nanoTime())/1_000_000
+                if (remaining <= 0) { finishRecipe(pending,Result.failure(IllegalStateException(timeoutReason(pending)))); return@post }
+                if (outputEglSurface != EGL14.EGL_NO_SURFACE && lastFrameNanos > 0) onFrameAvailable()
+                handler.postDelayed({
+                    if (pendingRecipe === pending) finishRecipe(pending,Result.failure(IllegalStateException(
+                        if(outputEglSurface == EGL14.EGL_NO_SURFACE) "PIPELINE_NOT_READY" else timeoutReason(pending))))
+                },remaining)
+            }
+            if (!posted) callback(Result.failure(IllegalStateException("SESSION_INVALIDATED")))
+        }
         if (closed) { callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return }
-        if (!handler.post {
-            if (closed) { callback(Result.failure(IllegalStateException("SESSION_INVALIDATED"))); return@post }
-            if (!initReady) { callback(Result.failure(IllegalStateException("GL_INIT_FAILED"))); return@post }
-            if (pendingRecipe != null) { callback(Result.failure(IllegalStateException("FILTER_BUSY"))); return@post }
-            val pending = PendingRecipe(recipe, currentRecipe, System.nanoTime() + 1_000_000_000L, callback)
-            pendingRecipe = pending
-            // A recipe can grade the latest valid camera image immediately; do not wait
-            // for another producer callback when the input queue is already drained.
-            if (outputEglSurface != EGL14.EGL_NO_SURFACE && lastFrameNanos > 0L) onFrameAvailable()
-            handler.postDelayed({
-                if (pendingRecipe === pending) finishRecipe(pending,
-                    Result.failure(IllegalStateException(if (outputEglSurface == EGL14.EGL_NO_SURFACE)
-                        "PIPELINE_NOT_READY" else timeoutReason(pending))))
-            }, 1000)
-        }) callback(Result.failure(IllegalStateException("SESSION_INVALIDATED")))
+        val path=recipe.lut ?: FilterCatalog.info(recipe.id).lut
+        if (path == null) submit(true,null,null)
+        else {
+            val wasReady=PreparedLuts.isReady(path)
+            val loading=PreparedLuts.request(context,path)
+            loading.future.whenComplete { data,error -> submit(wasReady,data,error,loading.hit) }
+        }
     }
 
     private fun finishRecipe(pending: PendingRecipe, result: Result<FilterRecipe>) {
         if (pendingRecipe !== pending) return
         pendingRecipe = null
+        performance=performance+mapOf("switchTotalMs" to (System.nanoTime()-pending.deadline+1_000_000_000L)/1e6,
+            "expired" to (System.nanoTime() >= pending.deadline),"result" to (result.exceptionOrNull()?.message ?: "APPLIED"))
         if (result.isFailure && !closed) {
+            val failedRequestMetrics=performance
             try { applyRecipe(pending.previous, loadLut = true) }
             catch (error: Exception) { onFailure(IllegalStateException("GL_ROLLBACK_FAILED", error)) }
+            finally { performance=failedRequestMetrics }
         }
         pending.callback(result)
     }
@@ -199,9 +240,10 @@ class LutPreviewProcessor(
         if (closed) { onClosed(); return }
         closed = true
         handler.post {
+            // Cancellation must settle even if the EGL context has already been lost.
+            pendingRecipe?.let { finishRecipe(it, Result.failure(IllegalStateException("SESSION_INVALIDATED"))) }
             try {
                 if (eglContext != EGL14.EGL_NO_CONTEXT && eglPbuffer != EGL14.EGL_NO_SURFACE) makeCurrent(eglPbuffer)
-                pendingRecipe?.let { finishRecipe(it, Result.failure(IllegalStateException("SESSION_INVALIDATED"))) }
             } catch (_: Exception) {
                 // Lost EGL context: still release Java and EGL resources.
             } finally {
@@ -221,11 +263,13 @@ class LutPreviewProcessor(
         val normalized = recipe.normalized()
         val id = FilterCatalog.resolveId(normalized.id)
         val target = FilterCatalog.recipeFor(id, normalized.strength)
+        if (target.lut != null && target.lut == currentLutPath) {
+            performance=performance+mapOf("glTextureCacheHit" to true,"glSubmitCpuMs" to 0.0)
+        }
         if (loadLut && target.lut != null && target.lut != currentLutPath) {
             loadLut(target.lut)
         }
         if (target.lut == null && currentLutPath != null) {
-            releaseLut()
             createIdentityLut()
         }
         currentRecipe = target
@@ -292,9 +336,14 @@ class LutPreviewProcessor(
             GLES20.glDisableVertexAttribArray(texCoordHandle)
             check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "GL_DRAW_FAILED" }
             check(EGL14.eglSwapBuffers(eglDisplay, outputEglSurface)) { "GL_SWAP_FAILED" }
-            val first = lastFrameNanos == 0L
             lastFrameNanos = System.nanoTime()
-            if (first) onFirstFrame()
+            if (!firstFrameReported && initialRecipeReady) {
+                firstFrameReported=true
+                onFirstFrame()
+                PreparedLuts.preload(context)
+            }
+            if (pendingRecipe != null) performance=performance+mapOf("firstEffectiveFrameMs" to
+                (lastFrameNanos-pendingRecipe!!.deadline+1_000_000_000L)/1e6)
             pendingRecipe?.let { pending ->
                 if (lastFrameNanos >= pending.deadline) finishRecipe(pending,
                     Result.failure(IllegalStateException(timeoutReason(pending))))
@@ -334,71 +383,48 @@ class LutPreviewProcessor(
     }
 
     private fun loadLut(path: String) {
-        val uploadStarted = System.nanoTime()
-        val lut = Lut3D.load(context, path)
-        val width = lut.size * lut.size
-        val height = lut.size
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val pixels = IntArray(width * height)
-        for (b in 0 until lut.size) {
-            for (g in 0 until lut.size) {
-                for (r in 0 until lut.size) {
-                    val index = (b * lut.size + g) * lut.size + r
-                    val x = b * lut.size + r
-                    val y = g
-                    pixels[y * width + x] = Color.rgb(
-                        (lut.red[index].coerceIn(0f, 1f) * 255f + 0.5f).toInt(),
-                        (lut.green[index].coerceIn(0f, 1f) * 255f + 0.5f).toInt(),
-                        (lut.blue[index].coerceIn(0f, 1f) * 255f + 0.5f).toInt(),
-                    )
-                }
-            }
+        val prepared=PreparedLuts.ready(path) // Completed CPU data only; never waits or parses on GL.
+        val hit=textures.contains(path)
+        val begin=System.nanoTime()
+        val texture=textures.get(path) {
+            val ids=IntArray(1);GLES20.glGenTextures(1,ids,0)
+            try {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,ids[0])
+                configureLutTexture()
+                val pixels=prepared.rgba.duplicate().apply { position(0) }
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D,0,GLES20.GL_RGBA,prepared.size*prepared.size,
+                    prepared.size,0,GLES20.GL_RGBA,GLES20.GL_UNSIGNED_BYTE,pixels)
+                check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "LUT_UPLOAD_FAILED" }
+                GlLut(ids[0],prepared.size)
+            } catch(error: Exception) { GLES20.glDeleteTextures(1,ids,0);throw error }
         }
-        bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-        if (lutTextureId == 0) {
-            val ids = IntArray(1)
-            GLES20.glGenTextures(1, ids, 0)
-            lutTextureId = ids[0]
-        }
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTextureId)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-        bitmap.recycle()
-        check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "LUT_UPLOAD_FAILED" }
-        lutSize = lut.size
-        currentLutPath = path
-        lastLutUploadMs = (System.nanoTime()-uploadStarted)/1_000_000
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,texture.id)
+        val elapsed=(System.nanoTime()-begin)/1e6
+        performance=performance+mapOf("glTextureCacheHit" to hit,"glSubmitCpuMs" to (if(hit) 0.0 else elapsed),
+            "gpuExecutionMs" to "not_measured")
+        lutTextureId=texture.id;lutSize=texture.size;currentLutPath=path
+        lastLutUploadMs=elapsed.toLong()
     }
 
+    private fun configureLutTexture() {
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_WRAP_S,GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_WRAP_T,GLES20.GL_CLAMP_TO_EDGE)
+    }
     private fun createIdentityLut() {
-        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(Color.WHITE)
-        if (lutTextureId == 0) {
-            val ids = IntArray(1)
-            GLES20.glGenTextures(1, ids, 0)
-            lutTextureId = ids[0]
+        val texture=textures.get("original") {
+            val ids=IntArray(1);GLES20.glGenTextures(1,ids,0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,ids[0]);configureLutTexture()
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D,0,GLES20.GL_RGBA,1,1,0,GLES20.GL_RGBA,
+                GLES20.GL_UNSIGNED_BYTE,ByteBuffer.allocateDirect(4).apply { putInt(-1);flip() })
+            GlLut(ids[0],1)
         }
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTextureId)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-        bitmap.recycle()
-        lutSize = 1
-        currentLutPath = null
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,texture.id)
+        lutTextureId=texture.id;lutSize=1;currentLutPath=null
     }
-
     private fun releaseLut() {
-        if (lutTextureId != 0) {
-            GLES20.glDeleteTextures(1, intArrayOf(lutTextureId), 0)
-            lutTextureId = 0
-        }
-        currentLutPath = null
-        lutSize = 1
+        textures.clear();lutTextureId=0;currentLutPath=null;lutSize=1
     }
 
     private fun ensureEgl() {

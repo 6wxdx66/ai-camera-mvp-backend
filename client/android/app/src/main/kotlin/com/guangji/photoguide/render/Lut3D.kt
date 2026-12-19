@@ -8,6 +8,8 @@ data class Lut3D(
     val red: FloatArray,
     val green: FloatArray,
     val blue: FloatArray,
+    val readMs: Double = 0.0,
+    val parseMs: Double = 0.0,
 ) {
     fun apply(r: Float, g: Float, b: Float): FloatArray {
         if (size <= 1) return floatArrayOf(r, g, b)
@@ -47,43 +49,45 @@ data class Lut3D(
     }
 
     companion object {
-        private val cache = java.util.concurrent.ConcurrentHashMap<String, Lut3D>()
+        private val parsed = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.FutureTask<Lut3D>>()
         fun load(context: Context, path: String): Lut3D {
-            cache[path]?.let { return it }
-            val lines = FilterCatalog.openAsset(context, path).bufferedReader().useLines { it.toList() }
+            val task = java.util.concurrent.FutureTask {
+                val start=System.nanoTime()
+                val text=FilterCatalog.openAsset(context,path).bufferedReader().use { it.readText() }
+                val readEnd=System.nanoTime()
+                val result=parse(text)
+                result.copy(readMs=(readEnd-start)/1e6,parseMs=(System.nanoTime()-readEnd)/1e6)
+            }
+            val existing = parsed.putIfAbsent(path, task)
+            val result = existing ?: task.also { it.run() }
+            try { return result.get() } catch (error: Exception) { parsed.remove(path,result); throw error }
+        }
+        fun parse(text: String): Lut3D {
             var size = 0
-            val values = ArrayList<Float>()
-            for (raw in lines) {
-                val line = raw.trim()
-                if (line.isEmpty() || line.startsWith("#")) continue
-                if (line.startsWith("LUT_3D_SIZE")) {
-                    size = line.split(Regex("\\s+")).lastOrNull()?.toIntOrNull() ?: 0
-                } else if (line.startsWith("TITLE") || line.startsWith("DOMAIN_MIN") ||
-                    line.startsWith("DOMAIN_MAX") || line.startsWith("LUT_1D_SIZE")) {
-                    continue
-                } else {
-                    val parts = line.split(Regex("\\s+"))
-                    if (parts.size >= 3) {
-                        val r = parts[0].toFloatOrNull()
-                        val g = parts[1].toFloatOrNull()
-                        val b = parts[2].toFloatOrNull()
-                        if (r != null && g != null && b != null) {
-                            values.add(r); values.add(g); values.add(b)
-                        }
+            var red = FloatArray(0); var green = FloatArray(0); var blue = FloatArray(0)
+            var count = 0
+            text.lineSequence().forEach { raw ->
+                val tokens = java.util.StringTokenizer(raw)
+                if (!tokens.hasMoreTokens()) return@forEach
+                val first = tokens.nextToken()
+                if (first.startsWith("#")) return@forEach
+                when (first) {
+                    "LUT_3D_SIZE" -> {
+                        size = tokens.nextToken().toInt()
+                        require(size in 2..64) { "BAD_LUT_SIZE" }
+                        red=FloatArray(size*size*size);green=FloatArray(red.size);blue=FloatArray(red.size)
+                    }
+                    "TITLE", "DOMAIN_MIN", "DOMAIN_MAX", "LUT_1D_SIZE" -> Unit
+                    else -> {
+                        require(count < red.size && tokens.countTokens() >= 2) { "BAD_LUT" }
+                        val r=first.toFloat();val g=tokens.nextToken().toFloat();val b=tokens.nextToken().toFloat()
+                        require(r.isFinite() && g.isFinite() && b.isFinite()) { "BAD_LUT_VALUE" }
+                        red[count]=r;green[count]=g;blue[count]=b;count++
                     }
                 }
             }
-            require(size > 1 && values.size >= size * size * size * 3) { "BAD_LUT" }
-            val count = size * size * size
-            val red = FloatArray(count)
-            val green = FloatArray(count)
-            val blue = FloatArray(count)
-            for (i in 0 until count) {
-                red[i] = values[i * 3]
-                green[i] = values[i * 3 + 1]
-                blue[i] = values[i * 3 + 2]
-            }
-            return Lut3D(size, red, green, blue).also { cache[path] = it }
+            require(size > 1 && count == red.size) { "BAD_LUT" }
+            return Lut3D(size,red,green,blue)
         }
     }
 }

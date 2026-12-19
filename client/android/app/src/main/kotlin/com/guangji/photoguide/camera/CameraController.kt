@@ -83,13 +83,14 @@ class CameraController(
         "filterId" to currentRecipe.id, "strength" to currentRecipe.strength,
         "previewFirstFrame" to previewReady, "effectsDisabled" to effectsDisabled,
         "events" to diagnosticEvents.toList(),
+        "filterPerformance" to previewEffect?.performance(),
     )
     private fun record(code: String, reason: String) {
         if (diagnosticEvents.size >= 48) diagnosticEvents.removeFirst()
         diagnosticEvents.addLast(mapOf("timeMs" to System.currentTimeMillis(),
             "sessionId" to sessionId, "filterId" to currentRecipe.id,
             "strength" to currentRecipe.strength, "code" to code, "reason" to reason,
-            "previewFirstFrame" to previewReady))
+            "previewFirstFrame" to previewReady,"filterPerformance" to previewEffect?.performance()))
     }
 
     fun attachPreview(view: PreviewView?) { previewView = view }
