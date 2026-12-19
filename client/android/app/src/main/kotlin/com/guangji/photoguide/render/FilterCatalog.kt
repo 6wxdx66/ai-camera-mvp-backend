@@ -132,17 +132,18 @@ object FilterCatalog {
         ).normalized()
     }
 
+    /** 原色始终可用；滤镜必须有 LUT、校验值匹配，并有缩略图。 */
+    fun isReady(context: Context, info: FilterInfo): Boolean {
+        if (info.id == ORIGINAL || info.lut == null) return true
+        if (!hasAsset(context, info.lut) || !hasAsset(context, info.thumbnail)) return false
+        if (info.lutSha256 == null) return true
+        return info.lutSha256.equals(sha256(context, info.lut), ignoreCase = true)
+    }
+
     /** 能力查询：A 只启用 ready + previewSupported 的条目。 */
     fun capabilities(context: Context): List<Map<String, Any?>> =
         filters.map { info ->
-            val assetReady = info.lut == null || (
-                hasAsset(context, info.lut) &&
-                    (info.lutSha256 == null || info.lutSha256.equals(
-                        sha256(context, info.lut),
-                        ignoreCase = true,
-                    ))
-                )
-            val ready = assetReady && hasAsset(context, info.thumbnail)
+            val ready = isReady(context, info)
             mapOf(
                 "id" to info.id,
                 "name" to info.name,

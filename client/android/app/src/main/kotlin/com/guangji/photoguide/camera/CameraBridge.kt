@@ -114,6 +114,9 @@ class CameraBridge(
             return
         }
         val recipeAtShutter = captureRecipes.getOrPut(requestId) { filterRecipe }
+        val previewAppliedAtShutter =
+            controller.isFilterPreviewActive() &&
+                recipeAtShutter.id != FilterCatalog.ORIGINAL
         controller.capture(requestId) { outcome ->
             outcome.fold(
                 onSuccess = { payload ->
@@ -121,9 +124,7 @@ class CameraBridge(
                     enriched["recipeId"] = recipeAtShutter.id
                     enriched["recipeVersion"] = recipeAtShutter.version
                     enriched["filterRecipe"] = recipeAtShutter.toMap()
-                    enriched["filterAppliedToPreview"] =
-                        controller.isFilterPreviewActive() &&
-                            recipeAtShutter.id != FilterCatalog.ORIGINAL
+                    enriched["filterAppliedToPreview"] = previewAppliedAtShutter
                     enriched["filterAppliedToCapture"] = false
                     enriched["originalPath"] = payload["path"]
                     enriched["renderedPath"] = null
@@ -143,22 +144,27 @@ class CameraBridge(
         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
         val rawId = args["id"]?.toString() ?: FilterCatalog.ORIGINAL
         val info = FilterCatalog.find(rawId)
+        val failureDetails = mapOf(
+            "lastValid" to filterRecipe.toMap(),
+            "preservedLastValid" to true,
+        )
         if (info == null) {
-            result.error(
-                "UNKNOWN_FILTER",
-                "unknown filter id: $rawId",
-                mapOf("lastValid" to filterRecipe.toMap()),
-            )
+            result.error("UNKNOWN_FILTER", "unknown filter id: $rawId", failureDetails)
             return
         }
         val strength = (args["strength"] as? Number)?.toFloat()
             ?: (args["intensity"] as? Number)?.toFloat()
             ?: info.defaultStrength
         if (!strength.isFinite()) {
+            result.error("INVALID_STRENGTH", "strength must be finite", failureDetails)
+            return
+        }
+        if (!FilterCatalog.isReady(activity.applicationContext, info) ||
+            !info.previewSupported) {
             result.error(
-                "INVALID_STRENGTH",
-                "strength must be finite",
-                mapOf("lastValid" to filterRecipe.toMap()),
+                "FILTER_NOT_READY",
+                "filter resources are not ready: ${info.id}",
+                failureDetails,
             )
             return
         }
@@ -182,7 +188,10 @@ class CameraBridge(
                     result.error(
                         "FILTER_APPLY_FAILED",
                         error.message ?: "filter pipeline is not active",
-                        mapOf("lastValid" to lastValid.toMap()),
+                        mapOf(
+                            "lastValid" to lastValid.toMap(),
+                            "preservedLastValid" to true,
+                        ),
                     )
                 },
             )

@@ -64,7 +64,7 @@ returns: List<Map>
 }
 ```
 
-`ready` 会实际检查 LUT/缩略图存在且 LUT SHA-256 匹配。A 只启用 `ready && previewSupported` 的条目。
+`ready` 会实际检查 LUT/缩略图存在且 LUT SHA-256 匹配；`original` 始终可用。A 在能力查询成功前只启用原色，查询失败也不解锁其他条目；只有 `ready && previewSupported` 才可点。
 
 ## 4. setFilter 语义
 
@@ -77,8 +77,9 @@ setFilter({id, strength})
 ```
 
 - 成功：GL 线程已完成配方/LUT 切换；`applied=true`，返回实际 `id/version/strength` 和递增 `applySequence`。
-- 失败：`FILTER_APPLY_FAILED`，附带 `lastValid`；预览保持上一次有效配方。
-- 未知 id：`UNKNOWN_FILTER`，附带 `lastValid`。
+- 失败：`FILTER_APPLY_FAILED`，附带 `lastValid` 和 `preservedLastValid=true`；预览保持上一次有效配方。
+- 资源缺失/校验不匹配：`FILTER_NOT_READY`，附带 `lastValid` 和 `preservedLastValid=true`。
+- 未知 id：`UNKNOWN_FILTER`，附带 `lastValid` 和 `preservedLastValid=true`。
 - 未启动相机时调用：`FILTER_APPLY_FAILED`（不会假装已渲染）。
 
 ## 5. capture 字段

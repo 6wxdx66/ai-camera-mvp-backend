@@ -54,13 +54,49 @@ void main() {
     expect(c.accepted['strength'], .8);
     c.dispose();
   });
-  test('production catalog enables the native filters', () async {
+  test('native capabilities gate the production catalog', () async {
     var calls = 0;
     final c = FilterController(apply: (v) async {
       calls++;
       return v;
     });
     expect(c.selectedId, 'original');
+    expect(c.choices.map((v) => v.id), ['original', 'film', 'ccd', 'instant']);
+    expect(c.choices.where((v) => v.available).map((v) => v.id), ['original']);
+    c.updateChoices(filterChoicesFromCapabilities([
+      {
+        'id': 'original',
+        'name': '原色',
+        'ready': true,
+        'previewSupported': true,
+        'defaultStrength': 0.0,
+        'version': 1,
+      },
+      {
+        'id': 'film',
+        'name': '胶片',
+        'ready': true,
+        'previewSupported': true,
+        'defaultStrength': 0.65,
+        'version': 1,
+      },
+      {
+        'id': 'ccd',
+        'name': 'CCD',
+        'ready': true,
+        'previewSupported': true,
+        'defaultStrength': 0.60,
+        'version': 1,
+      },
+      {
+        'id': 'instant',
+        'name': '拍立得',
+        'ready': true,
+        'previewSupported': true,
+        'defaultStrength': 0.70,
+        'version': 1,
+      },
+    ]));
     expect(c.choices.where((v) => v.available).map((v) => v.id),
         ['original', 'film', 'ccd', 'instant']);
     c.select('film');

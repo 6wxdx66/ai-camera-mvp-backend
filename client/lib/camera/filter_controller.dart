@@ -21,17 +21,17 @@ const cameraFilters = [
     'warmth': 0.0,
     'version': 1
   }, thumbnail: 'assets/filters/neutral_thumbnail.png'),
-  FilterChoice('film', '胶片', true, {
+  FilterChoice('film', '胶片', false, {
     'id': 'film',
     'strength': 0.65,
     'version': 1,
   }, thumbnail: 'assets/filters/thumbnails/film.png'),
-  FilterChoice('ccd', 'CCD', true, {
+  FilterChoice('ccd', 'CCD', false, {
     'id': 'ccd',
     'strength': 0.60,
     'version': 1,
   }, thumbnail: 'assets/filters/thumbnails/ccd.png'),
-  FilterChoice('instant', '拍立得', true, {
+  FilterChoice('instant', '拍立得', false, {
     'id': 'instant',
     'strength': 0.70,
     'version': 1,
@@ -170,27 +170,37 @@ class FilterController extends ChangeNotifier {
   }
 }
 
-/// 从原生查询能力；A 只启用 ready + previewSupported 的条目。
+/// 把原生能力表转成 A 侧条目；只有 ready && previewSupported 才可点。
+List<FilterChoice> filterChoicesFromCapabilities(
+    List<Map<String, dynamic>> capabilities) {
+  final choices = capabilities.map((raw) {
+    final id = raw['id']?.toString() ?? '';
+    final preview = raw['ready'] == true && raw['previewSupported'] == true;
+    final strength = (raw['defaultStrength'] as num?)?.toDouble() ?? 0;
+    return FilterChoice(
+      id,
+      raw['name']?.toString() ?? id,
+      id == 'original' || preview,
+      {
+        'id': id,
+        'strength': strength,
+        'version': (raw['version'] as num?)?.toInt() ?? 1,
+      },
+      thumbnail: raw['thumbnail']?.toString(),
+    );
+  }).where((choice) => choice.id.isNotEmpty).toList();
+  if (choices.isEmpty) return cameraFilters;
+  if (!choices.any((choice) => choice.id == 'original')) {
+    choices.insert(0, cameraFilters.first);
+  }
+  return choices;
+}
+
+/// 从原生查询能力；查询失败时只保留原色可用，不凭猜测解锁其他滤镜。
 Future<List<FilterChoice>> loadNativeFilterChoices() async {
   try {
-    final caps = await CameraBridge.getFilterCapabilities();
-    final choices = caps.map((raw) {
-      final id = raw['id']?.toString() ?? '';
-      final ready = raw['ready'] == true && raw['previewSupported'] == true;
-      final strength = (raw['defaultStrength'] as num?)?.toDouble() ?? 0;
-      return FilterChoice(
-        id,
-        raw['name']?.toString() ?? id,
-        ready,
-        {
-          'id': id,
-          'strength': strength,
-          'version': (raw['version'] as num?)?.toInt() ?? 1,
-        },
-        thumbnail: raw['thumbnail']?.toString(),
-      );
-    }).where((choice) => choice.id.isNotEmpty).toList();
-    return choices.isEmpty ? cameraFilters : choices;
+    return filterChoicesFromCapabilities(
+        await CameraBridge.getFilterCapabilities());
   } catch (_) {
     return cameraFilters;
   }
