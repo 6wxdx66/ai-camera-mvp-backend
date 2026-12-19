@@ -76,6 +76,11 @@ class LutPreviewProcessor(
     private var intensityHandle = 0
     private var lutSizeHandle = 0
     private var currentLutPath: String? = null
+    private var lastLutUploadMs = 0L
+    private fun timeoutReason(pending: PendingRecipe): String =
+        "FILTER_TIMEOUT: elapsedMs=${(System.nanoTime() - pending.deadline + 1_000_000_000L)/1_000_000}; " +
+        "lutUploadMs=$lastLutUploadMs; outputReady=${outputEglSurface != EGL14.EGL_NO_SURFACE}; " +
+        "lastFrameAgeMs=${if (lastFrameNanos == 0L) -1 else (System.nanoTime()-lastFrameNanos)/1_000_000}"
 
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(QUAD.size * 4)
@@ -167,10 +172,13 @@ class LutPreviewProcessor(
             if (pendingRecipe != null) { callback(Result.failure(IllegalStateException("FILTER_BUSY"))); return@post }
             val pending = PendingRecipe(recipe, currentRecipe, System.nanoTime() + 1_000_000_000L, callback)
             pendingRecipe = pending
+            // A recipe can grade the latest valid camera image immediately; do not wait
+            // for another producer callback when the input queue is already drained.
+            if (outputEglSurface != EGL14.EGL_NO_SURFACE && lastFrameNanos > 0L) onFrameAvailable()
             handler.postDelayed({
                 if (pendingRecipe === pending) finishRecipe(pending,
                     Result.failure(IllegalStateException(if (outputEglSurface == EGL14.EGL_NO_SURFACE)
-                        "PIPELINE_NOT_READY" else "FILTER_TIMEOUT")))
+                        "PIPELINE_NOT_READY" else timeoutReason(pending))))
             }, 1000)
         }) callback(Result.failure(IllegalStateException("SESSION_INVALIDATED")))
     }
@@ -238,12 +246,16 @@ class LutPreviewProcessor(
             val pending = pendingRecipe
             if (pending != null) {
                 if (System.nanoTime() >= pending.deadline) {
-                    finishRecipe(pending, Result.failure(IllegalStateException("FILTER_TIMEOUT")))
+                    finishRecipe(pending, Result.failure(IllegalStateException(timeoutReason(pending))))
                 } else try { applyRecipe(pending.recipe, loadLut = true) }
                 catch (error: Exception) {
                     currentLutPath = null
                     finishRecipe(pending, Result.failure(IllegalStateException("LUT_LOAD_FAILED: ${error.message}", error)))
                 }
+            }
+            pendingRecipe?.let { pending ->
+                if (System.nanoTime() >= pending.deadline) finishRecipe(pending,
+                    Result.failure(IllegalStateException(timeoutReason(pending))))
             }
             val inputMatrix = FloatArray(16)
             val updatedMatrix = FloatArray(16)
@@ -285,7 +297,7 @@ class LutPreviewProcessor(
             if (first) onFirstFrame()
             pendingRecipe?.let { pending ->
                 if (lastFrameNanos >= pending.deadline) finishRecipe(pending,
-                    Result.failure(IllegalStateException("FILTER_TIMEOUT")))
+                    Result.failure(IllegalStateException(timeoutReason(pending))))
                 else finishRecipe(pending, Result.success(currentRecipe))
             }
         } catch (failure: Exception) {
@@ -322,6 +334,7 @@ class LutPreviewProcessor(
     }
 
     private fun loadLut(path: String) {
+        val uploadStarted = System.nanoTime()
         val lut = Lut3D.load(context, path)
         val width = lut.size * lut.size
         val height = lut.size
@@ -357,6 +370,7 @@ class LutPreviewProcessor(
         check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "LUT_UPLOAD_FAILED" }
         lutSize = lut.size
         currentLutPath = path
+        lastLutUploadMs = (System.nanoTime()-uploadStarted)/1_000_000
     }
 
     private fun createIdentityLut() {

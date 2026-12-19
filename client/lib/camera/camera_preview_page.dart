@@ -398,17 +398,17 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       await _filters.flush();
       if (!mounted) return;
       final requestId = CaptureRequest.newId();
+      final recipe = await _filters.shutterRecipe();
       final snapshot = CaptureRequest.snapshot({
         'lens': _controls.lens,
         'aspectRatio': _controls.aspectRatio,
         'orientation': _orientation?.name,
         'sessionId': _controls.capabilities['sessionId'],
-        'filterRecipe': _filters.accepted,
+        'filterRecipe': recipe,
         'createdAt': DateTime.now().toUtc().toIso8601String(),
         'calibrationTaps': _calibrationTaps,
       });
       if (!_filters.synchronized) throw StateError('滤镜状态未确认，请恢复原色后再拍');
-      snapshot['filterRecipe'] = _filters.accepted;
       final work = await (widget.workStore ?? WorkStore.instance)
           .capture(requestId, () async {
         final result = await CameraBridge.capture(requestId);

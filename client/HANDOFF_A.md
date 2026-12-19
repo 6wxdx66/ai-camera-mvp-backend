@@ -568,3 +568,7 @@ debug回看显示实际滤镜、强度、requestId短标识、预览应用状态
 电脑结果：pub get成功；Flutter31/31通过（保留原25项）；原生30/30通过（保留原22项，0失败/错误/跳过）；analyze无问题；debug构建成功。资源逐字节匹配，Android Debug v2签名通过且与R1同证书。新包 calibration/builds/w031-r2-debug.apk，SHA-256 41ADD492CB4BD77C0853EC0B63C45DC17A6D4C396F26E4B2E84D27853709D722。R1包及其SHA-256保持不变。
 
 日志 calibration/builds/w031-r2-{pub,test,analyze,native-tests,native-summary,build,results,assets,signature,package}.log。详细定位、修改文件和可转发B的复测消息见 [W03_1_R2_STABILITY.md](W03_1_R2_STABILITY.md)。实际荣耀设备黑屏消除情况、实时视觉及GL资源稳定性待B复验；坐标≤3%与前摄六组待验状态保留。本次未提交或推送，停在W03.1-R2，不进入W03.2。
+
+## W03.1-R2真机回执与W03.2（2026-12-19）
+已读胶片37.docx及抽查所给录屏。B在荣耀X50i+ / Android14确认反复拍照/回看/返回无持续黑屏卡死、快速操作无明显卡顿、切镜/旋转/照片分析返回可恢复。film=0.37442129850387573，ccd=0.8228013515472412；快门与保存配方一致，预览true、成片false。历史诊断按时间/session去重仅两次FILTER_TIMEOUT，之后同session分别1368ms、2609ms成功。横屏遮挡、切镜恢复速度、偶发超时继续待优化。
+W03.2复用已有去重/快照/原生确认/持久化链路；修复待确认滤镜的强度归属，失败后阻止快门，快照递归不可修改；GL复用有效纹理立即绘制、过期先回滚，增加上传耗时/帧龄诊断，没有延长超时。Flutter42/42、原生30/30通过，analyze无问题，pub get和debug构建成功、v2签名通过。新包calibration/builds/w032-debug.apk，R1/R2保留。完整文件清单、两次超时分析及B复测消息见W03_2_SHUTTER_RECIPE.md。未提交或推送，停在W03.2，不进入W03.3。

@@ -70,6 +70,7 @@ class FilterController extends ChangeNotifier {
   final Future<Map<String, dynamic>> Function(Map<String, dynamic>) _apply;
   Map<String, dynamic> _accepted = Map.of(cameraFilters.first.recipe);
   Map<String, dynamic>? _wanted;
+  Map<String, dynamic>? _intent;
   String? _inFlightId;
   Future<void>? _runner;
   Timer? _timer;
@@ -125,13 +126,14 @@ class FilterController extends ChangeNotifier {
   }
 
   void setPercent(double value) {
-    if (selectedId == 'original') return;
+    final target = _intent ?? _accepted;
+    if (target['id'] == 'original') return;
     _revision++;
     _draftPercent = value.clamp(0, 100).toDouble();
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 150), () {
       _timer = null;
-      _queue({..._accepted, 'strength': _draftPercent! / 100});
+      _queue({...(_intent ?? _accepted), 'strength': _draftPercent! / 100});
     });
     _notify();
   }
@@ -141,7 +143,7 @@ class FilterController extends ChangeNotifier {
       if (_timer != null) {
         _timer!.cancel();
         _timer = null;
-        _queue({..._accepted, 'strength': _draftPercent! / 100});
+        _queue({...(_intent ?? _accepted), 'strength': _draftPercent! / 100});
       }
       final running = _runner;
       if (running != null) await running;
@@ -155,11 +157,20 @@ class FilterController extends ChangeNotifier {
     await flush();
   }
 
+  Future<Map<String, dynamic>> shutterRecipe() async {
+    await flush();
+    if (!synchronized || error != null) {
+      throw StateError(error ?? '滤镜尚未确认，请重试后拍照');
+    }
+    return Map<String, dynamic>.from(_accepted);
+  }
+
   void _queue(Map<String, dynamic> recipe) {
     _record(
         'FILTER_REQUEST', {'id': recipe['id'], 'strength': recipe['strength']});
     _revision++;
     _wanted = recipe;
+    _intent = Map.of(recipe);
     error = null;
     _runner ??= _drain();
     _notify();
@@ -193,6 +204,7 @@ class FilterController extends ChangeNotifier {
         if (revision == _revision) {
           _record('FILTER_CONFIRMED', result);
           _accepted = Map.of(result);
+          _intent = Map.of(_accepted);
           error = null;
           _draftPercent = null;
           synchronized = true;
@@ -217,6 +229,7 @@ class FilterController extends ChangeNotifier {
               (nativeLast['strength'] as num) >= 0 &&
               (nativeLast['strength'] as num) <= 1) {
             _accepted = Map<String, dynamic>.from(nativeLast);
+            _intent = Map.of(_accepted);
             synchronized = true;
             error =
                 '${failure is PlatformException ? failure.code : 'FILTER_APPLY_FAILED'}：滤镜未应用，已保留原生有效状态';
