@@ -28,7 +28,11 @@ class FilterPreviewEffect private constructor(
             initialRecipe: FilterRecipe,
             onError: (Throwable) -> Unit = {},
         ): FilterPreviewEffect {
-            val processor = LutPreviewProcessor(context.applicationContext, initialRecipe)
+            val processor = LutPreviewProcessor(context.applicationContext, initialRecipe, onError)
+            if (!processor.awaitInitialized()) {
+                processor.close()
+                throw IllegalStateException("GL_INIT_FAILED")
+            }
             return FilterPreviewEffect(
                 processor = processor,
                 executor = processor.executor,

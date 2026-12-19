@@ -36,15 +36,23 @@ class CameraBridge(
     private val methodChannel = MethodChannel(messenger, "guangji/camera")
     private val eventChannel = EventChannel(messenger, "guangji/camera/events")
     private var eventSink: EventChannel.EventSink? = null
+    private var pendingFilterRecovery: Map<String, Any?>? = null
     private var filterRecipe: FilterRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
     private val captureRecipes = mutableMapOf<String, FilterRecipe>()
+    private val capturePreviewFlags = mutableMapOf<String, Boolean>()
     private var filterApplySequence = 0
 
     private val controller = CameraController(
         context = activity.applicationContext,
         lifecycleOwner = lifecycleOwner,
         onFrame = { event ->
-            mainHandler.post { eventSink?.success(event) }
+            mainHandler.post {
+                // Recovery can finish before Dart attaches its event listener.
+                if (event["filterPreviewUnavailable"] == true && eventSink == null) {
+                    pendingFilterRecovery = event
+                }
+                eventSink?.success(event)
+            }
         },
     )
 
@@ -65,14 +73,20 @@ class CameraBridge(
             "start" -> start(call, result)
             "stop" -> {
                 controller.stop()
+                pendingFilterRecovery = null
                 captureRecipes.clear()
+                capturePreviewFlags.clear()
                 result.success(null)
             }
             "capture" -> capture(call, result)
             "setControls" -> setControls(call, result)
             "setFilter" -> setFilter(call, result)
             "getFilterCapabilities" -> {
-                result.success(FilterCatalog.capabilities(activity.applicationContext))
+                filterRecipe = controller.lastFilterRecipe()
+                result.success(FilterCatalog.capabilities(activity.applicationContext).map { info ->
+                    info + mapOf("previewSupported" to (info["id"] == FilterCatalog.ORIGINAL ||
+                        (info["previewSupported"] == true && controller.isFilterPreviewActive())))
+                })
             }
             "renderPhoto" -> renderPhoto(call, result)
             else -> result.notImplemented()
@@ -113,16 +127,18 @@ class CameraBridge(
             result.error("BAD_REQUEST", "requestId is required", null)
             return
         }
-        val recipeAtShutter = captureRecipes.getOrPut(requestId) { filterRecipe }
-        val previewAppliedAtShutter =
+        val recipeAtShutter = captureRecipes.getOrPut(requestId) { controller.lastFilterRecipe() }
+        val previewAppliedAtShutter = capturePreviewFlags.getOrPut(requestId) {
             controller.isFilterPreviewActive() &&
                 recipeAtShutter.id != FilterCatalog.ORIGINAL
+        }
         controller.capture(requestId) { outcome ->
             outcome.fold(
                 onSuccess = { payload ->
-                    val enriched = payload.toMutableMap()
+                    val enriched = payload.mapValues { it.value as Any? }.toMutableMap()
                     enriched["recipeId"] = recipeAtShutter.id
                     enriched["recipeVersion"] = recipeAtShutter.version
+                    enriched["strength"] = recipeAtShutter.strength
                     enriched["filterRecipe"] = recipeAtShutter.toMap()
                     enriched["filterAppliedToPreview"] = previewAppliedAtShutter
                     enriched["filterAppliedToCapture"] = false
@@ -144,6 +160,7 @@ class CameraBridge(
         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
         val rawId = args["id"]?.toString() ?: FilterCatalog.ORIGINAL
         val info = FilterCatalog.find(rawId)
+        filterRecipe = controller.lastFilterRecipe()
         val failureDetails = mapOf(
             "lastValid" to filterRecipe.toMap(),
             "preservedLastValid" to true,
@@ -242,6 +259,8 @@ class CameraBridge(
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         eventSink = events
+        pendingFilterRecovery?.let { events?.success(it) }
+        pendingFilterRecovery = null
     }
 
     override fun onCancel(arguments: Any?) {
@@ -250,6 +269,7 @@ class CameraBridge(
 
     fun dispose() {
         controller.dispose()
+        pendingFilterRecovery = null
         eventSink = null
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)

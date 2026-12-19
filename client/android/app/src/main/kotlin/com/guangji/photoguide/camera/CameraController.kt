@@ -57,6 +57,8 @@ class CameraController(
     private var currentConfig = CameraStartConfig()
     private var currentRecipe: FilterRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
     private var previewEffect: FilterPreviewEffect? = null
+    private var effectsDisabled = false
+    fun lastFilterRecipe(): FilterRecipe = currentRecipe
     private var resolvedRotation: Int = Surface.ROTATION_0
 
     fun attachPreview(view: PreviewView?) {
@@ -122,25 +124,48 @@ class CameraController(
                         Rational(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1)),
                         rotation,
                     ).build()
-                    val effect = FilterPreviewEffect.create(
-                        context = context,
-                        initialRecipe = currentRecipe,
-                    ) { _ -> }
+                    val effect = if (effectsDisabled) null else try {
+                        FilterPreviewEffect.create(context, currentRecipe) { _ ->
+                            mainExecutor.execute {
+                                if (generation == startGeneration && sessionId != null) {
+                                    effectsDisabled = true
+                                    stopInternal()
+                                    currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
+                                    start(config) { outcome ->
+                                        onFrame(mapOf("filterPreviewUnavailable" to true,
+                                            "cameraRecovered" to outcome.isSuccess,
+                                            "capabilities" to outcome.getOrNull()?.toMap()))
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        effectsDisabled = true
+                        currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
+                        null
+                    }
                     previewEffect = effect
-                    val useCaseGroup = UseCaseGroup.Builder()
-                        .addUseCase(preview)
-                        .addUseCase(capture)
-                        .addUseCase(analysis)
-                        .addEffect(effect)
+                    val group = UseCaseGroup.Builder()
+                        .addUseCase(preview).addUseCase(capture).addUseCase(analysis)
                         .setViewPort(viewPort)
-                        .build()
+                    if (effect != null) group.addEffect(effect)
+                    val useCaseGroup = group.build()
 
                     cameraProvider.unbindAll()
-                    camera = cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        selector,
-                        useCaseGroup,
-                    )
+                    camera = try {
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, useCaseGroup)
+                    } catch (bindingError: Exception) {
+                        if (effect == null) throw bindingError
+                        // An unsupported effect must not prevent original-camera use.
+                        effect.close()
+                        previewEffect = null
+                        effectsDisabled = true
+                        currentRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector,
+                            UseCaseGroup.Builder().addUseCase(preview).addUseCase(capture)
+                                .addUseCase(analysis).setViewPort(viewPort).build())
+                    }
                     imageCapture = capture
                     imageAnalysis = analysis
                     currentConfig = config
@@ -168,6 +193,11 @@ class CameraController(
         callback: (Result<FilterRecipe>) -> Unit,
     ) {
         val effect = previewEffect
+        if (sessionId != null && effect == null && recipe.id == FilterCatalog.ORIGINAL) {
+            currentRecipe = recipe
+            callback(Result.success(recipe))
+            return
+        }
         if (sessionId == null || effect == null) {
             callback(Result.failure(IllegalStateException("FILTER_NOT_ACTIVE")))
             return

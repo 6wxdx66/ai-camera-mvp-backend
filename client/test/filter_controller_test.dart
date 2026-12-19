@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_app/camera/filter_controller.dart';
@@ -10,7 +12,120 @@ const testChoices = [cameraFiltersOriginal, testFilm];
 const cameraFiltersOriginal = FilterChoice(
     'original', '原色', true, {'id': 'original', 'strength': 0.0, 'version': 1});
 
+Map<String, dynamic> ack(Map<String, dynamic> v) => {
+      ...v,
+      'applied': true,
+      'previewApplied': v['id'] != 'original',
+      'applySequence': 1,
+      'version': v['version'] ?? 1,
+      'lastValid': {'id': 'original', 'strength': 0.0, 'version': 1}
+    };
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('capability query fails closed and can be retried', () async {
+    var fail = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('guangji/camera'),
+            (_) async {
+      if (fail) throw PlatformException(code: 'OFFLINE');
+      return [
+        {
+          'id': 'film',
+          'name': '胶片',
+          'ready': true,
+          'previewSupported': true,
+          'defaultStrength': .65
+        }
+      ];
+    });
+    expect(
+        (await loadNativeFilterChoices())
+            .where((f) => f.available)
+            .map((f) => f.id),
+        ['original']);
+    fail = false;
+    expect(
+        (await loadNativeFilterChoices())
+            .where((f) => f.id == 'film')
+            .single
+            .available,
+        isTrue);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('guangji/camera'), null);
+  });
+  test('non-preview acknowledgement is rejected; preserved lastValid is used',
+      () async {
+    final c = FilterController(
+        choices: testChoices,
+        apply: (v) async {
+          throw PlatformException(code: 'FILTER_NOT_READY', details: {
+            'preservedLastValid': true,
+            'lastValid': {'id': 'original', 'strength': 0.0, 'version': 1}
+          });
+        });
+    c.select('test-film');
+    await c.flush();
+    expect(c.selectedId, 'original');
+    expect(c.synchronized, isTrue);
+    c.dispose();
+    final invalid = FilterController(
+        choices: testChoices,
+        apply: (v) async => {...ack(v), 'previewApplied': false});
+    invalid.select('test-film');
+    await invalid.flush();
+    expect(invalid.selectedId, 'original');
+    expect(invalid.error, isNotNull);
+    invalid.dispose();
+  });
+  test('capability revocation supersedes an in-flight selection', () async {
+    final gate = Completer<Map<String, dynamic>>();
+    final c = FilterController(
+        choices: testChoices,
+        apply: (v) async =>
+            v['id'] == 'test-film' ? await gate.future : ack(v));
+    c.select('test-film');
+    await Future<void>.delayed(Duration.zero);
+    c.updateChoices(cameraFilters);
+    gate.complete(ack(Map.of(testFilm.recipe)));
+    await c.flush();
+    expect(c.selectedId, 'original');
+    c.dispose();
+  });
+  testWidgets('recent original never replaces three formal style thumbnails',
+      (tester) async {
+    final choices = filterChoicesFromCapabilities(cameraFilters
+        .map((f) => {
+              'id': f.id,
+              'name': f.name,
+              'ready': true,
+              'previewSupported': true,
+              'thumbnail': f.thumbnail,
+              'defaultStrength': f.recipe['strength']
+            })
+        .toList());
+    final c = FilterController(choices: choices, apply: (v) async => ack(v));
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: FilterPanel(
+                controller: c,
+                thumbnail: File('test/fixtures/capture.jpg').absolute.path))));
+    final paths = tester
+        .widgetList<Image>(find.byType(Image))
+        .map((i) => i.image)
+        .whereType<AssetImage>()
+        .map((i) => i.assetName)
+        .toList();
+    expect(
+        paths,
+        containsAll([
+          'assets/filters/thumbnails/film.png',
+          'assets/filters/thumbnails/ccd.png',
+          'assets/filters/thumbnails/instant.png'
+        ]));
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
   test(
       'native normalized strength is authoritative; failed recovery is explicit',
       () async {
@@ -19,7 +134,7 @@ void main() {
         choices: testChoices,
         apply: (v) async {
           if (fail) throw StateError('OFFLINE');
-          return {...v, 'strength': .42};
+          return ack({...v, 'strength': .42});
         });
     c.select('test-film');
     await c.flush();
@@ -39,7 +154,7 @@ void main() {
         choices: testChoices,
         apply: (v) async {
           if (v['strength'] == .4) return gate.future;
-          return v;
+          return ack(v);
         });
     c.select('test-film');
     await c.flush();
@@ -47,7 +162,7 @@ void main() {
     final running = c.flush();
     await Future<void>.delayed(Duration.zero);
     c.setPercent(80);
-    gate.complete({...testFilm.recipe, 'strength': .4});
+    gate.complete(ack({...testFilm.recipe, 'strength': .4}));
     await running;
     await c.flush();
     expect(c.percent, 80);
@@ -58,7 +173,7 @@ void main() {
     var calls = 0;
     final c = FilterController(apply: (v) async {
       calls++;
-      return v;
+      return ack(v);
     });
     expect(c.selectedId, 'original');
     expect(c.choices.map((v) => v.id), ['original', 'film', 'ccd', 'instant']);
@@ -118,7 +233,7 @@ void main() {
         choices: testChoices,
         apply: (v) async {
           calls.add(Map.of(v));
-          return v;
+          return ack(v);
         });
     c.select('test-film');
     await c.flush();
@@ -146,11 +261,12 @@ void main() {
     final gate = Completer<Map<String, dynamic>>();
     final c = FilterController(
         choices: testChoices,
-        apply: (v) async => v['id'] == 'test-film' ? await gate.future : v);
+        apply: (v) async =>
+            v['id'] == 'test-film' ? await gate.future : ack(v));
     c.select('test-film');
     await Future<void>.delayed(Duration.zero);
     c.select('original');
-    gate.complete(Map.of(testFilm.recipe));
+    gate.complete(ack(Map.of(testFilm.recipe)));
     await c.flush();
     expect(c.selectedId, 'original');
     expect(c.error, isNull);
@@ -163,7 +279,7 @@ void main() {
         apply: (v) async {
           calls.add(v['id'] as String);
           if (v['id'] == 'test-film') throw StateError('APPLY_FAILED');
-          return v;
+          return ack(v);
         });
     c.select('test-film');
     await c.flush();
@@ -175,7 +291,8 @@ void main() {
   });
   testWidgets('panel selection and strength use native acknowledgements',
       (tester) async {
-    final c = FilterController(choices: testChoices, apply: (v) async => v);
+    final c =
+        FilterController(choices: testChoices, apply: (v) async => ack(v));
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: FilterPanel(controller: c))));
     expect(find.byType(Slider), findsNothing);

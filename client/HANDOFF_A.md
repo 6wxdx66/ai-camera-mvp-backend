@@ -539,3 +539,20 @@ B：先后摄4:3竖屏单组，再补后摄其余5组；用截图里的实际标
 ## 2026-12-14 W03.1 滤镜栏与强度调节（A电脑端完成，实时滤镜待B）
 能力与接口需求详见 W03_1_FILTERS.md。新增紧凑滤镜入口/横向栏/缩略图/选中效果，原色可用；胶片、CCD、拍立得无正式配方/LUT且无实时预览管线，显示未就绪，不伪造效果。强度0%～100%换算0～1，150ms防抖、串行合并、按最新原生确认更新、失败恢复均用测试替身验证。快门按requestId固定完整recipe/strength，metadata标记预览/原片均未应用滤镜；不调用静态renderPhoto。
 最终21项Flutter测试通过，flutter analyze零问题，pub get/debug构建成功。新APK calibration/builds/w031-debug.apk，旧校准包保留；未连接手机。原生CameraController方向与坐标算法未改。停在W03.1，不进入W03.2。
+
+## 2026-12-19 W03.1-R1 原生实时滤镜接入（电脑端完成，待 B）
+
+A 分支 codex/a-w023-calibration 从干净的 d252e378006435ca4de830918487d5be9497f7b6 快进至 B 的 b017450c096fd6195b428d8ba933913141caca3b，完整包含 e52e8ca 至 b017450 的六个相关提交（含 d2d5398），没有合并 main 或推送。本次 APK 为该 HEAD 加尚未提交的接入修复。详见 [W03_1_R1_INTEGRATION.md](W03_1_R1_INTEGRATION.md)。
+
+修复原生 nullable metadata 编译错误、强度字段与同请求预览标志快照、GL 初始化/绑定/绘帧失败的原色回退及旧 Surface 回调隔离；能力查询支持重试，UI 仅在 ready && previewSupported 时启用正式滤镜，保留实际确认、150ms 防抖及 lastValid 恢复。三种正式滤镜使用各自缩略图，原色可用最近原片。拍摄仍保存原片及完整配方，filterAppliedToCapture=false，不调用离线导出。
+
+三个 17³ LUT 各 4913 行 RGB，SHA-256 与正式目录/文档一致，-text 生效；最终 APK 中三个 LUT 和三个正式缩略图均逐字节匹配。pub get、25项 Flutter 测试、analyze 零问题和 debug 构建通过。原生19项测试18通过1失败，其中新增滤镜3项均通过；失败是未改动的 CompositionScorerTest.scoreIsClampedTo0To100（预期100/实际60），没有改断言或跳过测试，待 B 确认旧构图规则。
+
+新包 calibration/builds/w031-r1-debug.apk，旧 w031-debug.apk 保留；Android Debug v2 签名验证通过，包名 com.guangji.photoguide、0.1.0(1)、compile/target36/min24。日志 calibration/builds/w031-r1-{pub,test,analyze,build,native-tests,assets,signature,package}.log。安装、实际实时视觉变化、切镜/旋转/重绑后无黑屏、GL 故障回退表现均待 B 真机确认。请按集成报告的可转发消息复测。W02.3 坐标误差≤3%与前摄六组待验状态保留。本轮停在 W03.1-R1，不进入 W03.2。
+
+### 2026-12-19 W03.1-R1 遗留评分测试修正（电脑端复验通过）
+
+按用户要求对照 CompositionScorer.kt 与 lib/domain/README.md，确认正式公式为 round(100 × (0.60P + 0.25M + 0.15H))，生产算法正确。旧失败项把满幅主体/中心目标/roll=90° 错误预期为100；实际 P=1、M=0、H=0，应为60。
+仅修正 CompositionScorerTest.kt：旧场景明确命名并精确断言60及分量；新增充足边距/居中/零横滚的100分、远离目标/贴边/90°的0分、180组有效输入的0..100评分与0..1分量范围检查。保留88分样例和缺少主体返回null；未删除、跳过或弱化测试，未修改生产算法，原有未提交滤镜联调成果全部保留。
+本轮原生全量22/22通过（评分6/6），0 failures/errors/skipped；Flutter 25/25通过；analyze无问题；debug APK构建成功，四条命令退出码均0。日志为 calibration/builds/w031-r1-testfix-{native-tests,native-summary,test,analyze,build,results}.log；详细记录见 W03_1_R1_INTEGRATION.md。
+本轮构建仅写默认 build/app/outputs/flutter-apk/app-debug.apk，未覆盖已交付B的 calibration/builds/w031-r1-debug.apk，执行前后SHA-256均为7E9F0D331CC0F216ED4C3A5D5F76D5BCA0B1F8CD035293E06EDEE91728EAE500。无需换包，真机待验项目保持原状态。未提交或推送，仍停在W03.1-R1。

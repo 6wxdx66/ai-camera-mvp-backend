@@ -9,6 +9,15 @@ import 'package:photo_app/camera/filter_controller.dart';
 import 'dart:io';
 import 'dart:async';
 
+Map<String, dynamic> ack(Map<String, dynamic> v) => {
+      ...v,
+      'applied': true,
+      'previewApplied': v['id'] != 'original',
+      'applySequence': 1,
+      'version': v['version'] ?? 1,
+      'lastValid': {'id': 'original', 'strength': 0.0, 'version': 1}
+    };
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const camera = MethodChannel('guangji/camera');
@@ -49,6 +58,8 @@ void main() {
           (call.arguments as Map).containsKey('focusX')) {
         focusCalls.add(call.arguments as Map);
       }
+      if (call.method == 'setFilter')
+        return ack(Map<String, dynamic>.from(call.arguments as Map));
       if (call.method == 'start') {
         starts++;
         expect((call.arguments as Map)['lens'], 'back');
@@ -71,25 +82,41 @@ void main() {
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
-  testWidgets('filter taps and strength drag never focus the preview', (tester) async {
+  testWidgets('filter taps and strength drag never focus the preview',
+      (tester) async {
     granted = true;
-    final root=Directory('D:/DevTemp').createTempSync('w031-panel-');
-    final filters=FilterController(choices:[cameraFilters.first,
-      const FilterChoice('test-film','测试胶片',true,{'id':'test-film','strength':0.65})],apply:(v) async => v);
-    await tester.pumpWidget(MaterialApp(home:CameraPreviewPage(
-      filterController:filters,workStore:WorkStore(() async => root))));
-    for(var i=0;i<5;i++) { await tester.pump(); }
-    await tester.tap(find.byTooltip('滤镜'));await tester.pump();
-    await tester.tap(find.text('测试胶片'));await tester.pump();await tester.pump();
-    expect(find.byKey(const ValueKey('filter-strength')),findsOneWidget);
-    await tester.drag(find.byKey(const ValueKey('filter-strength')),const Offset(50,0));
-    await filters.flush();await tester.pump();
-    expect(focusCalls,isEmpty);
-    await tester.tap(find.byTooltip('滤镜'));await tester.pump();
-    expect(find.byKey(const ValueKey('filter-strength')),findsNothing);
-    await tester.pumpWidget(const SizedBox());await tester.pump();
-    filters.dispose();root.deleteSync(recursive:true);
-  },variant:TargetPlatformVariant.only(TargetPlatform.android));
+    final root = Directory('D:/DevTemp').createTempSync('w031-panel-');
+    final filters = FilterController(choices: [
+      cameraFilters.first,
+      const FilterChoice(
+          'test-film', '测试胶片', true, {'id': 'test-film', 'strength': 0.65})
+    ], apply: (v) async => ack(v));
+    await tester.pumpWidget(MaterialApp(
+        home: CameraPreviewPage(
+            filterController: filters,
+            workStore: WorkStore(() async => root))));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump();
+    }
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    await tester.tap(find.text('测试胶片'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('filter-strength')), findsOneWidget);
+    await tester.drag(
+        find.byKey(const ValueKey('filter-strength')), const Offset(50, 0));
+    await filters.flush();
+    await tester.pump();
+    expect(focusCalls, isEmpty);
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('filter-strength')), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    filters.dispose();
+    root.deleteSync(recursive: true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('three aspect selections rebind the same preview content area',
       (tester) async {

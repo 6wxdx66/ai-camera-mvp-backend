@@ -47,7 +47,8 @@ class FilterPanel extends StatelessWidget {
                                         SizedBox(
                                             width: 54,
                                             height: 40,
-                                            child: thumbnail == null
+                                            child: thumbnail == null ||
+                                                    filter.id != 'original'
                                                 ? Image.asset(
                                                     filter.available
                                                         ? (filter.thumbnail ??

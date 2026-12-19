@@ -38,7 +38,12 @@ import kotlin.math.floor
 class LutPreviewProcessor(
     private val context: Context,
     initialRecipe: FilterRecipe,
+    private val onFailure: (Throwable) -> Unit = {},
 ) : SurfaceProcessor {
+    private val frameFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val initialized = CountDownLatch(1)
+    @Volatile private var initReady = false
+    @Volatile private var closed = false
     private val thread = HandlerThread("GuangjiLutPreview").apply { start() }
     private val handler = Handler(thread.looper)
     val executor: Executor = Executor { command -> handler.post(command) }
@@ -86,15 +91,20 @@ class LutPreviewProcessor(
                 createProgram()
                 createIdentityLut()
                 applyRecipe(currentRecipe, loadLut = true)
+                initReady = true
             } catch (_: Exception) {
-                // 滤镜初始化失败不阻塞拍照；setFilter 会返回失败。
-            }
+                initReady = false
+            } finally { initialized.countDown() }
         }
     }
 
+    fun awaitInitialized(): Boolean = initialized.await(1500, TimeUnit.MILLISECONDS) && initReady
+
     override fun onInputSurface(request: SurfaceRequest) {
+        if (closed) { request.willNotProvideSurface(); return }
         try {
             ensureEgl()
+            makeCurrent(eglPbuffer)
             releaseInput()
             val texture = createExternalTexture()
             val textureSurface = SurfaceTexture(texture)
@@ -111,7 +121,7 @@ class LutPreviewProcessor(
                 handler,
             )
             request.provideSurface(surface, executor) {
-                handler.post { releaseInput() }
+                handler.post { if (inputSurface === surface) releaseInput() }
             }
         } catch (exception: Exception) {
             throw ProcessingException()
@@ -119,11 +129,13 @@ class LutPreviewProcessor(
     }
 
     override fun onOutputSurface(surfaceOutput: SurfaceOutput) {
+        if (closed) { surfaceOutput.close(); return }
         try {
             ensureEgl()
+            makeCurrent(eglPbuffer)
             releaseOutput()
             val surface = surfaceOutput.getSurface(executor) {
-                handler.post { releaseOutput() }
+                handler.post { if (this.surfaceOutput === surfaceOutput) releaseOutput() }
             }
             this.surfaceOutput = surfaceOutput
             outputSurface = surface
@@ -143,32 +155,48 @@ class LutPreviewProcessor(
 
     /** 阻塞到 GL 线程完成配方切换/ LUT 加载，setFilter 用它确认“已应用”。 */
     fun updateRecipe(recipe: FilterRecipe): Boolean {
-        if (!thread.isAlive) return false
+        if (!thread.isAlive || closed || !initReady) return false
         val latch = CountDownLatch(1)
-        var success = false
+        // One atomic outcome prevents a late GL job accepting a timed-out write.
+        val outcome = java.util.concurrent.atomic.AtomicInteger(0)
         val posted = handler.post {
+            val previous = currentRecipe
             try {
-                ensureEgl()
+                if (outcome.get() == 2 || closed) return@post
+                check(outputEglSurface != EGL14.EGL_NO_SURFACE) { "PREVIEW_OUTPUT_NOT_READY" }
+                makeCurrent(outputEglSurface)
                 applyRecipe(recipe, loadLut = true)
-                success = true
+                if (!outcome.compareAndSet(0, 1)) applyRecipe(previous, loadLut = true)
             } catch (_: Exception) {
-                success = false
+                outcome.compareAndSet(0, 2)
+                currentLutPath = null
+                try { applyRecipe(previous, loadLut = true) } catch (failure: Exception) {
+                    if (frameFailed.compareAndSet(false, true)) onFailure(failure)
+                }
             } finally {
                 latch.countDown()
             }
         }
         if (!posted) return false
-        if (!latch.await(1000, TimeUnit.MILLISECONDS)) return false
-        return success
+        if (!latch.await(1000, TimeUnit.MILLISECONDS)) outcome.compareAndSet(0, 2)
+        return outcome.get() == 1
     }
 
     fun lastRecipe(): FilterRecipe = currentRecipe
 
     fun close() {
+        if (closed) return
+        closed = true
         handler.post {
-            releaseInput()
-            releaseOutput()
-            releaseGl()
+            try {
+                if (eglContext != EGL14.EGL_NO_CONTEXT && eglPbuffer != EGL14.EGL_NO_SURFACE) makeCurrent(eglPbuffer)
+            } catch (_: Exception) {
+                // A lost context must not crash the HandlerThread during fallback.
+            } finally {
+                releaseInput()
+                releaseOutput()
+                releaseGl()
+            }
         }
         thread.quitSafely()
     }
@@ -228,9 +256,10 @@ class LutPreviewProcessor(
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GLES20.glDisableVertexAttribArray(positionHandle)
             GLES20.glDisableVertexAttribArray(texCoordHandle)
-            EGL14.eglSwapBuffers(eglDisplay, outputEglSurface)
-        } catch (_: Exception) {
-            // 单帧失败不终止预览；下一帧继续。
+            check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "GL_DRAW_FAILED" }
+            check(EGL14.eglSwapBuffers(eglDisplay, outputEglSurface)) { "GL_SWAP_FAILED" }
+        } catch (failure: Exception) {
+            if (frameFailed.compareAndSet(false, true)) onFailure(failure)
         }
     }
 
@@ -294,6 +323,7 @@ class LutPreviewProcessor(
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
         bitmap.recycle()
+        check(GLES20.glGetError() == GLES20.GL_NO_ERROR) { "LUT_UPLOAD_FAILED" }
         lutSize = lut.size
         currentLutPath = path
     }
@@ -334,6 +364,7 @@ class LutPreviewProcessor(
             throw IllegalStateException("eglInitialize failed")
         }
         val configAttribs = intArrayOf(
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
@@ -429,6 +460,8 @@ class LutPreviewProcessor(
         if (status[0] != GLES20.GL_TRUE) {
             throw IllegalStateException("LUT shader link failed")
         }
+        GLES20.glDeleteShader(vertex)
+        GLES20.glDeleteShader(fragment)
         texMatrixHandle = GLES20.glGetUniformLocation(program, "uTexMatrix")
         srcTextureHandle = GLES20.glGetUniformLocation(program, "sTexture")
         lutTextureHandle = GLES20.glGetUniformLocation(program, "sLut")

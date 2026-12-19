@@ -10,12 +10,18 @@ void main() {
   test('native session/config mismatch cannot add a work', () async {
     final root = await Directory('D:/DevTemp').createTemp('r1-mismatch-');
     final store = WorkStore(() async => root);
-    await expectLater(store.capture('r1-fixed', () async => {
-      'requestId':'r1-fixed','path':File('test/fixtures/capture.jpg').absolute.path,
-      'sessionId':'new-session','captureContext':{'sessionId':'old-session'},
-    }), throwsStateError);
+    await expectLater(
+        store.capture(
+            'r1-fixed',
+            () async => {
+                  'requestId': 'r1-fixed',
+                  'path': File('test/fixtures/capture.jpg').absolute.path,
+                  'sessionId': 'new-session',
+                  'captureContext': {'sessionId': 'old-session'},
+                }),
+        throwsStateError);
     expect(await store.load(), isEmpty);
-    await root.delete(recursive:true);
+    await root.delete(recursive: true);
   });
   test('two JPEG records retain their own native metadata after reload',
       () async {
@@ -29,6 +35,17 @@ void main() {
                 'requestId': id,
                 'path': path,
                 'aspectRatio': id == 'first' ? '4:3' : '1:1',
+                'originalPath': path,
+                'renderedPath': null,
+                'recipeId': id == 'first' ? 'film' : 'ccd',
+                'recipeVersion': 1,
+                'strength': id == 'first' ? .65 : .60,
+                'filterRecipe': {
+                  'id': id == 'first' ? 'film' : 'ccd',
+                  'version': 1
+                },
+                'filterAppliedToPreview': true,
+                'filterAppliedToCapture': false,
                 'cropSpace': 'normalized_capture',
                 'jpegToViewMatrix': [1, 0, 0, 0, 1, 0, 0, 0, 1]
               });
@@ -40,6 +57,12 @@ void main() {
       expect(record.metadata!['aspectRatio'],
           record.requestId == 'first' ? '4:3' : '1:1');
       expect(record.metadata!['cropSpace'], 'normalized_capture');
+      expect(record.metadata!['recipeId'],
+          record.requestId == 'first' ? 'film' : 'ccd');
+      expect(record.metadata!['strength'],
+          record.requestId == 'first' ? .65 : .60);
+      expect(record.metadata!['renderedPath'], isNull);
+      expect(record.metadata!['filterAppliedToCapture'], isFalse);
       expect(await File(record.path).exists(), isTrue);
     }
     await root.delete(recursive: true);

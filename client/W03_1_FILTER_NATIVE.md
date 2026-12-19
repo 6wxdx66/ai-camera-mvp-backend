@@ -130,3 +130,12 @@ setFilter({id, strength})
 - [ ] 拍照 metadata 里有 requestId 对应配方和 applied 标志
 - [ ] 切换画幅/前后摄/旋转后滤镜仍生效
 - [ ] 缺失资源时条目显示未就绪
+
+## 9. A 端 W03.1-R1 联调记录（2026-12-19）
+
+本文件的原生实现已随六个 B 提交完整快进到 A 分支，HEAD b017450c096fd6195b428d8ba933913141caca3b；后续接入修复尚未提交/推送。详见 [W03_1_R1_INTEGRATION.md](W03_1_R1_INTEGRATION.md)。
+修复 capture nullable Map 编译错误并补顶层 strength；重复 requestId 的预览标志与配方一起固定。能力除资源校验外还检查当前 effect，Flutter 会重试查询、严格确认 previewApplied、读取 preservedLastValid/lastValid。
+GL 初始化、绑定及绘帧失败时加入原色回退；Surface 回调按实例检查；EGL 配置显式支持 window/pbuffer；更新超时有原子确认与回滚。上述代码已编译，GPU 生命周期和实际回退表现仍等待设备验证，不据编译成功勾选第8节真机项目。
+最终三份正式 LUT/缩略图在 APK 内逐字节匹配。Flutter 25/25、analyze 零问题、APK 和 v2 签名通过。原生滤镜新增3/3通过；全量原生19项中有1项原有构图评分测试失败（预期100/实际60），详见集成报告。APK calibration/builds/w031-r1-debug.apk，回看仍为原片，未实现滤镜成片导出。
+
+补记（2026-12-19）：上述首次接入的唯一失败项已按 lib/domain/README.md 正式公式修正测试预期，生产算法未变；补充100分、0分及180组有效输入范围验证，保留缺主体null。原生全量现为22/22通过，评分6/6；Flutter25/25、analyze零问题、debug构建成功。日志 w031-r1-testfix-*.log，详细原因见集成报告的“遗留测试修正复验”。已发B的w031-r1-debug.apk未覆盖，SHA-256不变，不需要更换测试包；所有真机待验项保留，未提交/推送。

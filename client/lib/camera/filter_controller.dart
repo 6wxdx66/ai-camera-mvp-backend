@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import '../native/camera_bridge.dart';
 
@@ -13,29 +14,49 @@ class FilterChoice {
 }
 
 const cameraFilters = [
-  FilterChoice('original', '原色', true, {
-    'id': 'original',
-    'strength': 0.0,
-    'saturation': 1.0,
-    'contrast': 1.0,
-    'warmth': 0.0,
-    'version': 1
-  }, thumbnail: 'assets/filters/neutral_thumbnail.png'),
-  FilterChoice('film', '胶片', false, {
-    'id': 'film',
-    'strength': 0.65,
-    'version': 1,
-  }, thumbnail: 'assets/filters/thumbnails/film.png'),
-  FilterChoice('ccd', 'CCD', false, {
-    'id': 'ccd',
-    'strength': 0.60,
-    'version': 1,
-  }, thumbnail: 'assets/filters/thumbnails/ccd.png'),
-  FilterChoice('instant', '拍立得', false, {
-    'id': 'instant',
-    'strength': 0.70,
-    'version': 1,
-  }, thumbnail: 'assets/filters/thumbnails/instant.png'),
+  FilterChoice(
+      'original',
+      '原色',
+      true,
+      {
+        'id': 'original',
+        'strength': 0.0,
+        'saturation': 1.0,
+        'contrast': 1.0,
+        'warmth': 0.0,
+        'version': 1
+      },
+      thumbnail: 'assets/filters/neutral_thumbnail.png'),
+  FilterChoice(
+      'film',
+      '胶片',
+      false,
+      {
+        'id': 'film',
+        'strength': 0.65,
+        'version': 1,
+      },
+      thumbnail: 'assets/filters/thumbnails/film.png'),
+  FilterChoice(
+      'ccd',
+      'CCD',
+      false,
+      {
+        'id': 'ccd',
+        'strength': 0.60,
+        'version': 1,
+      },
+      thumbnail: 'assets/filters/thumbnails/ccd.png'),
+  FilterChoice(
+      'instant',
+      '拍立得',
+      false,
+      {
+        'id': 'instant',
+        'strength': 0.70,
+        'version': 1,
+      },
+      thumbnail: 'assets/filters/thumbnails/instant.png'),
 ];
 
 /// Serialized native writes; only the latest acknowledged request becomes selected.
@@ -49,6 +70,7 @@ class FilterController extends ChangeNotifier {
   final Future<Map<String, dynamic>> Function(Map<String, dynamic>) _apply;
   Map<String, dynamic> _accepted = Map.of(cameraFilters.first.recipe);
   Map<String, dynamic>? _wanted;
+  String? _inFlightId;
   Future<void>? _runner;
   Timer? _timer;
   bool _disposed = false;
@@ -68,11 +90,16 @@ class FilterController extends ChangeNotifier {
   void updateChoices(List<FilterChoice> next) {
     if (next.isEmpty || _disposed) return;
     final oldSelected = selectedId;
+    _timer?.cancel();
+    _timer = null;
+    _draftPercent = null;
     choices = List.of(next);
-    if (!next.any((f) => f.id == oldSelected && f.available)) {
-      _accepted = Map.of(next.first.recipe);
-      _wanted = Map.of(_accepted);
-      _runner ??= _drain();
+    bool allowed(String? id) =>
+        id == null || next.any((f) => f.id == id && f.available);
+    if (!allowed(oldSelected) ||
+        !allowed(_wanted?['id'] as String?) ||
+        !allowed(_inFlightId)) {
+      _queue(Map.of(cameraFilters.first.recipe));
     }
     _notify();
   }
@@ -117,20 +144,29 @@ class FilterController extends ChangeNotifier {
     _notify();
   }
 
+  bool _confirmed(Map<String, dynamic> result, Map<String, dynamic> recipe) =>
+      result['id'] == recipe['id'] &&
+      result['applied'] == true &&
+      result['version'] is num &&
+      result['applySequence'] is num &&
+      result['lastValid'] is Map &&
+      (recipe['id'] == 'original' || result['previewApplied'] == true) &&
+      result['strength'] is num &&
+      (result['strength'] as num).isFinite &&
+      (result['strength'] as num) >= 0 &&
+      (result['strength'] as num) <= 1;
+
   Future<void> _drain() async {
     // Start asynchronously so _runner is assigned even with a synchronous test double.
     await Future<void>.value();
     while (_wanted != null && !_disposed) {
       final recipe = _wanted!;
+      _inFlightId = recipe['id'] as String;
       _wanted = null;
       final revision = _revision;
       try {
         final result = await _apply(recipe);
-        if (result['id'] != recipe['id'] ||
-            result['strength'] is! num ||
-            !(result['strength'] as num).isFinite ||
-            (result['strength'] as num) < 0 ||
-            (result['strength'] as num) > 1) {
+        if (!_confirmed(result, recipe)) {
           throw StateError('原生没有确认滤镜配方');
         }
         if (revision == _revision) {
@@ -139,11 +175,29 @@ class FilterController extends ChangeNotifier {
           _draftPercent = null;
           synchronized = true;
         }
-      } catch (_) {
+      } catch (failure) {
         if (revision == _revision) {
+          final details = failure is PlatformException && failure.details is Map
+              ? failure.details as Map
+              : null;
+          final nativeLast = details?['lastValid'];
+          if (details?['preservedLastValid'] == true &&
+              nativeLast is Map &&
+              choices.any((choice) => choice.id == nativeLast['id']) &&
+              nativeLast['strength'] is num &&
+              (nativeLast['strength'] as num).isFinite &&
+              (nativeLast['strength'] as num) >= 0 &&
+              (nativeLast['strength'] as num) <= 1) {
+            _accepted = Map<String, dynamic>.from(nativeLast);
+            synchronized = true;
+            error = '滤镜未应用，已保留原生有效状态';
+            _draftPercent = null;
+            _notify();
+            continue;
+          }
           try {
             final restored = await _apply(Map.of(_accepted));
-            if (restored['id'] != _accepted['id'] ||
+            if (!_confirmed(restored, _accepted) ||
                 restored['strength'] != _accepted['strength'])
               throw StateError('恢复未确认');
             synchronized = true;
@@ -158,6 +212,7 @@ class FilterController extends ChangeNotifier {
       _notify();
     }
     _runner = null;
+    _inFlightId = null;
     _notify();
   }
 
@@ -173,22 +228,25 @@ class FilterController extends ChangeNotifier {
 /// 把原生能力表转成 A 侧条目；只有 ready && previewSupported 才可点。
 List<FilterChoice> filterChoicesFromCapabilities(
     List<Map<String, dynamic>> capabilities) {
-  final choices = capabilities.map((raw) {
-    final id = raw['id']?.toString() ?? '';
-    final preview = raw['ready'] == true && raw['previewSupported'] == true;
-    final strength = (raw['defaultStrength'] as num?)?.toDouble() ?? 0;
-    return FilterChoice(
-      id,
-      raw['name']?.toString() ?? id,
-      id == 'original' || preview,
-      {
-        'id': id,
-        'strength': strength,
-        'version': (raw['version'] as num?)?.toInt() ?? 1,
-      },
-      thumbnail: raw['thumbnail']?.toString(),
-    );
-  }).where((choice) => choice.id.isNotEmpty).toList();
+  final choices = capabilities
+      .map((raw) {
+        final id = raw['id']?.toString() ?? '';
+        final preview = raw['ready'] == true && raw['previewSupported'] == true;
+        final strength = (raw['defaultStrength'] as num?)?.toDouble() ?? 0;
+        return FilterChoice(
+          id,
+          raw['name']?.toString() ?? id,
+          id == 'original' || preview,
+          {
+            'id': id,
+            'strength': strength,
+            'version': (raw['version'] as num?)?.toInt() ?? 1,
+          },
+          thumbnail: raw['thumbnail']?.toString(),
+        );
+      })
+      .where((choice) => choice.id.isNotEmpty)
+      .toList();
   if (choices.isEmpty) return cameraFilters;
   if (!choices.any((choice) => choice.id == 'original')) {
     choices.insert(0, cameraFilters.first);

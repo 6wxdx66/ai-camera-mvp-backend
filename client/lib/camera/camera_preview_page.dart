@@ -47,6 +47,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   bool _controlsBusy = false;
   String? _expandedControl;
   bool _filtersOpen = false;
+  int _filterQuery = 0;
   late final FilterController _filters;
   void _filterChanged() {
     if (mounted) setState(() {});
@@ -215,8 +216,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Future<void> _loadFilterChoices() async {
+    final query = ++_filterQuery;
     final choices = await loadNativeFilterChoices();
-    if (mounted && widget.filterController == null) {
+    if (mounted && query == _filterQuery && widget.filterController == null) {
       _filters.updateChoices(choices);
     }
   }
@@ -292,15 +294,35 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _error = null;
     });
     try {
+      await _eventSubscription?.cancel();
+      _eventSubscription = null;
       final capabilities = await CameraBridge.start(
           lens: _controls.lens, aspectRatio: _controls.aspectRatio);
       _controls.reset(capabilities);
+      await _loadFilterChoices();
+      if (widget.filterController == null) {
+        _filters.select(_filters.selectedId);
+        await _filters.flush();
+      }
       if (!mounted) return;
       setState(() {
         _starting = false;
       });
       _eventSubscription = CameraBridge.events.listen((event) {
-        // Keep the existing event subscription scoped to this session.
+        if (!mounted || event['filterPreviewUnavailable'] != true) return;
+        setState(() {
+          _clearFocus();
+          _calibrationTaps.clear();
+          final capabilities = event['capabilities'];
+          if (capabilities is Map) {
+            _controls.reset(Map<String, dynamic>.from(capabilities));
+          }
+          if (event['cameraRecovered'] == false) {
+            _started = false;
+            _error = '原色预览恢复失败，请重试启动相机';
+          }
+        });
+        _loadFilterChoices();
       });
     } catch (error) {
       if (!mounted) return;
@@ -660,6 +682,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                       onPressed: _controlsEnabled
                           ? () => setState(() {
                                 _filtersOpen = !_filtersOpen;
+                                if (_filtersOpen) _loadFilterChoices();
                                 _expandedControl = null;
                               })
                           : null,
