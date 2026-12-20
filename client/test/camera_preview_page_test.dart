@@ -10,6 +10,8 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 import 'package:photo_app/works/work_review_page.dart';
+import 'package:photo_app/works/work_gallery_page.dart';
+import 'package:photo_app/editor/photo_editor_page.dart';
 
 Map<String, dynamic> ack(Map<String, dynamic> v) => {
       ...v,
@@ -22,6 +24,23 @@ Map<String, dynamic> ack(Map<String, dynamic> v) => {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  Future<void> drainStore(WidgetTester tester, WorkStore store) async {
+    var idle = false;
+    await tester.runAsync(() async {
+      unawaited(store.whenIdle().then((_) {
+        idle = true;
+      }));
+    });
+    for (var i = 0; i < 200 && !idle; i++) {
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+    expect(idle, isTrue,
+        reason:
+            'background file handles must finish before deleting test data');
+  }
+
   const camera = MethodChannel('guangji/camera');
   const permission = MethodChannel('flutter.baseflow.com/permissions/methods');
   var granted = false;
@@ -339,12 +358,24 @@ void main() {
         expect(newest.metadata!['strength'], closeTo(item.$3 / 100, .00001));
         expect(newest.metadata!['filterAppliedToCapture'], isFalse);
       });
+      await settle();
+      expect(find.byTooltip('最近一张照片'), findsOneWidget);
       await tester.runAsync(() async {
         await tester.tap(find.byTooltip('最近一张照片'));
         await Future<void>.delayed(const Duration(milliseconds: 80));
       });
       await settle();
       await tester.pumpAndSettle();
+      expect(find.byType(WorkGalleryPage), findsOneWidget);
+      await tester.tap(find.byKey(ValueKey('work-${savedIds.last}')));
+      await settle();
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkReviewPage), findsOneWidget);
+      await tester.tap(find.byTooltip('编辑照片'));
+      await settle();
+      expect(find.byType(PhotoEditorPage), findsOneWidget);
+      await tester.tap(find.byTooltip('取消编辑'));
+      await settle();
       expect(find.byType(WorkReviewPage), findsOneWidget);
       expect(find.textContaining('当前显示：原片'), findsOneWidget);
       expect(find.textContaining('${item.$3.round()}%'), findsOneWidget);
@@ -354,6 +385,10 @@ void main() {
       expect(json['requestId'], savedIds.last);
       expect(json['recipeId'], item.$2);
       expect(json['strength'], closeTo(item.$3 / 100, .00001));
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await settle();
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkGalleryPage), findsOneWidget);
       tester.state<NavigatorState>(find.byType(Navigator).first).pop();
       await settle();
       await tester.pumpAndSettle();
@@ -408,6 +443,7 @@ void main() {
     await tester.pump();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
+    await drainStore(tester, store);
     root.deleteSync(recursive: true);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -415,15 +451,14 @@ void main() {
       (tester) async {
     granted = true;
     final root = Directory('D:/DevTemp').createTempSync('w031-panel-');
+    final store = WorkStore(() async => root);
     final filters = FilterController(choices: [
       cameraFilters.first,
       const FilterChoice(
           'test-film', '测试胶片', true, {'id': 'test-film', 'strength': 0.65})
     ], apply: (v) async => ack(v));
     await tester.pumpWidget(MaterialApp(
-        home: CameraPreviewPage(
-            filterController: filters,
-            workStore: WorkStore(() async => root))));
+        home: CameraPreviewPage(filterController: filters, workStore: store)));
     for (var i = 0; i < 5; i++) {
       await tester.pump();
     }
@@ -444,6 +479,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     filters.dispose();
+    await drainStore(tester, store);
     root.deleteSync(recursive: true);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -515,14 +551,38 @@ void main() {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
     }
+    List<SavedWork>? saved;
+    Object? loadError;
     await tester.runAsync(() async {
-      final record = (await store.load()).single;
-      expect(record.metadata!['captureContext']['orientation'], 'portrait');
-      expect(record.metadata!['calibrationTaps'], hasLength(1));
+      unawaited(store.load().then((value) {
+        saved = value;
+      }, onError: (Object error, StackTrace _) {
+        loadError = error;
+      }));
     });
+    for (var i = 0; i < 100 && saved == null && loadError == null; i++) {
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+    expect(loadError, isNull);
+    expect(saved, isNotNull);
+    final record = saved!.single;
+    expect(record.metadata!['captureContext']['orientation'], 'portrait');
+    expect(
+        record.capturedAt,
+        DateTime.parse(
+            record.metadata!['captureContext']['createdAt'] as String));
+    expect(record.metadata!['calibrationTaps'], hasLength(1));
+    for (var i = 0; i < 100 && starts < 2; i++) {
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
     expect(starts, greaterThanOrEqualTo(2));
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+    await drainStore(tester, store);
     root.deleteSync(recursive: true);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -599,6 +659,7 @@ void main() {
     expect(find.byType(AndroidView), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
+    await drainStore(tester, store);
     root.deleteSync(recursive: true);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 

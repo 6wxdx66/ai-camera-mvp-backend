@@ -68,7 +68,7 @@ object PhotoRenderer {
         } catch(error: Throwable) { output?.delete();throw error }
         finally { oriented?.let { if(!it.isRecycled) it.recycle() };if(!decoded.isRecycled) decoded.recycle() }
     }
-    private fun applyExif(bitmap: Bitmap, file: File): Bitmap {
+    internal fun applyExif(bitmap: Bitmap, file: File): Bitmap {
         val orientation = ExifInterface(file.absolutePath).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.ORIENTATION_NORMAL,

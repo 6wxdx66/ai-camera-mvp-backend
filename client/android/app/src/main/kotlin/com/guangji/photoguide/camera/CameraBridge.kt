@@ -43,6 +43,7 @@ class CameraBridge(
     private var filterApplySequence = 0
     private val renderExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val exportExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val thumbnailExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val resourceExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val captureSequences = mutableMapOf<String, Int>()
     private val captureDiagnostics = mutableMapOf<String, Map<String, Any?>>()
@@ -121,6 +122,15 @@ class CameraBridge(
                 }
             }
             "renderPhoto" -> renderPhoto(call, result)
+            "createThumbnail" -> {
+                val args=call.arguments as? Map<*,*> ?: emptyMap<String,Any>()
+                thumbnailExecutor.execute {
+                    try {
+                        val path=com.guangji.photoguide.render.PhotoThumbnails.create(activity.applicationContext,args["inputPath"]?.toString().orEmpty(),args["key"]?.toString().orEmpty())
+                        mainHandler.post { result.success(path) }
+                    } catch(error: Throwable) { mainHandler.post { result.error("THUMBNAIL_FAILED",error.message,null) } }
+                }
+            }
             else -> result.notImplemented()
         }
     }
@@ -291,7 +301,7 @@ class CameraBridge(
     fun dispose() {
         controller.dispose()
         resourceExecutor.shutdown()
-        renderExecutor.shutdown();exportExecutor.shutdown()
+        renderExecutor.shutdown();exportExecutor.shutdown();thumbnailExecutor.shutdown()
         pendingFilterRecovery = null
         eventSink = null
         methodChannel.setMethodCallHandler(null)

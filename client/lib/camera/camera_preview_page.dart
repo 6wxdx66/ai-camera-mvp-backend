@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
@@ -9,7 +8,8 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
 import '../works/work_store.dart';
-import '../works/work_review_page.dart';
+import '../works/work_gallery_page.dart';
+import '../works/work_thumbnail.dart';
 import 'camera_controls.dart';
 import 'capture_request.dart';
 import 'filter_controller.dart';
@@ -226,6 +226,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
 
   String? _error;
   SavedWork? _recent;
+  int _recentGeneration = 0;
   WorkStore get _store => widget.workStore ?? WorkStore.instance;
 
   StreamSubscription<Map<String, dynamic>>? _eventSubscription;
@@ -250,9 +251,11 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Future<void> _restoreRecent() async {
+    final generation = ++_recentGeneration;
     try {
       final works = await _store.load();
-      if (mounted) setState(() => _recent = works.isEmpty ? null : works.first);
+      if (mounted && generation == _recentGeneration)
+        setState(() => _recent = works.isEmpty ? null : works.first);
     } catch (_) {
       if (mounted)
         ScaffoldMessenger.of(context)
@@ -261,16 +264,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Future<void> _openRecent() async {
-    final work = _recent;
-    if (work == null || _capturing || _inAnalysis) return;
-    if (!await File(work.path).exists()) {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('这张照片的原片已丢失，仍可继续拍照')));
-      return;
-    }
+    if (_capturing || _inAnalysis) return;
     if (!mounted) return;
-    await _openSecondary((_) => WorkReviewPage(work: work, store: _store));
+    await _openSecondary((_) => WorkGalleryPage(store: _store));
   }
 
   @override
@@ -497,6 +493,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       if (widget.returnPhoto) {
         Navigator.of(context).pop(path);
       } else {
+        ++_recentGeneration;
         setState(() {
           _capturing = false;
           _recent = work;
@@ -919,28 +916,23 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         Positioned(
           left: 16,
           bottom: 48,
-          child: _recent == null
-              ? const SizedBox.shrink()
-              : Tooltip(
-                  message: '最近一张照片',
-                  child: InkWell(
-                    onTap: _capturing ? null : _openRecent,
-                    child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.file(
-                          File(_recent!.path),
-                          width: 56,
-                          height: 56,
-                          cacheWidth: 112,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox(
-                              width: 56,
-                              height: 56,
-                              child: Icon(Icons.broken_image_outlined,
-                                  color: Colors.white)),
-                        )),
-                  ),
-                ),
+          child: Tooltip(
+            message: _recent == null ? '相册' : '最近一张照片',
+            child: InkWell(
+              onTap: _capturing ? null : _openRecent,
+              child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: SizedBox(
+                      width: 56,
+                      height: 56,
+                      child: _recent == null
+                          ? const ColoredBox(
+                              color: Colors.white10,
+                              child: Icon(Icons.photo_library_outlined,
+                                  color: Colors.white))
+                          : WorkThumbnail(work: _recent!, store: _store))),
+            ),
+          ),
         ),
         Positioned(
           left: 0,

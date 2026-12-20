@@ -91,6 +91,13 @@ class CameraBridge {
     return data ?? {};
   }
 
+  static Future<String> createThumbnail(String inputPath, String key) async {
+    final path = await _channel.invokeMethod<String>(
+        'createThumbnail', {'inputPath': inputPath, 'key': key});
+    if (path == null) throw StateError('缩略图生成失败');
+    return path;
+  }
+
   static Future<Map<String, dynamic>> renderPhoto(
       String inputPath, Map<String, dynamic> recipe,
       {String? requestId}) async {

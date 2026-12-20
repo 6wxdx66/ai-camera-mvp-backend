@@ -1,19 +1,39 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'work_index.dart';
+import '../editor/edit_recipe.dart';
 
 import 'package:path_provider/path_provider.dart';
 import '../native/camera_bridge.dart';
 
 class SavedWork {
-  const SavedWork(this.requestId, this.path, [this.metadata]);
+  const SavedWork(this.requestId, this.path,
+      [this.metadata, this.index = const {}]);
   final String requestId;
   final String path;
   final Map<String, dynamic>? metadata;
+  final Map<String, dynamic> index;
+  DateTime? get capturedAt =>
+      DateTime.tryParse(index['capturedAt']?.toString() ?? '');
+  String get filterLabel => index['filterName'] as String? ?? '滤镜未知';
 }
 
 /// One atomic record per request; originals live outside camera/temp caches.
-class WorkStore {
-  WorkStore(this.directory, {this.renderPhoto, this.exportPhoto});
+class WorkStore extends ChangeNotifier {
+  WorkStore(this.directory,
+      {this.renderPhoto,
+      this.exportPhoto,
+      this.createThumbnail,
+      this.thumbnailDirectory});
+  final Future<String> Function(String, String)? createThumbnail;
+  final Future<Directory> Function()? thumbnailDirectory;
+  final _thumbnailJobs = <String, Future<String?>>{};
+  final _catalog = <String, SavedWork>{};
+  final List<String> loadWarnings = [];
+  bool _loaded = false;
+  Future<void>? _loading;
   final Future<Map<String, dynamic>> Function(
       String, Map<String, dynamic>, String)? renderPhoto;
   final Future<Map<String, dynamic>> Function(String, String)? exportPhoto;
@@ -25,20 +45,207 @@ class WorkStore {
       Directory('${(await getApplicationSupportDirectory()).path}/works'));
   Future<void> _pending = Future<void>.value();
 
+  Future<File> _editFile(String id) async => File(p.join(
+      (await directory()).path,
+      'edit_drafts',
+      '${utf8.encode(id).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}.json'));
+
+  Future<EditSession> loadEditSession(SavedWork work) async {
+    await load();
+    final saved = _catalog[work.requestId];
+    if (saved == null || p.normalize(saved.path) != p.normalize(work.path))
+      throw StateError('编辑请求与作品不匹配');
+    final reference = saved.index['originalRelativePath'] as String;
+    final capture =
+        (saved.metadata?['filterRecipe'] as Map?)?.cast<String, dynamic>();
+    final data =
+        jsonDecode(await (await _record(work.requestId)).readAsString()) as Map;
+    final committedRaw = (data['editing'] as Map?)?['committedRecipe'];
+    final committed = committedRaw is Map
+        ? EditRecipe.fromJson(Map<String, dynamic>.from(committedRaw))
+        : null;
+    EditDraft? draft;
+    String? warning;
+    final file = await _editFile(work.requestId);
+    if (await file.exists()) {
+      try {
+        final envelope = jsonDecode(await file.readAsString()) as Map;
+        if (envelope['schemaVersion'] != 1 ||
+            envelope['requestId'] != work.requestId)
+          throw const FormatException('草稿版本或作品不匹配');
+        if (envelope['draft'] != null) {
+          draft = EditDraft.fromJson(
+              Map<String, dynamic>.from(envelope['draft'] as Map));
+          if (draft.requestId != work.requestId ||
+              draft.workId != work.requestId ||
+              p.normalize(draft.originalReference) != p.normalize(reference))
+            throw const FormatException('草稿照片引用不匹配');
+        }
+      } on FileSystemException {
+        rethrow;
+      } catch (_) {
+        draft = null;
+        warning = '这份草稿无法读取，原片和已有成片未改变';
+      }
+    }
+    // Never resurrect a discarded/corrupt draft from a stale .bak or .tmp.
+    return EditSession(
+        originalReference: reference,
+        captureRecipe:
+            capture == null ? null : EditRecipe(filter: capture).filter,
+        committedRecipe: committed,
+        draft: draft,
+        warning: warning);
+  }
+
+  Future<void> saveEditDraft(SavedWork work, EditDraft draft) async {
+    final session = await loadEditSession(work);
+    if (draft.workId != work.requestId ||
+        draft.requestId != work.requestId ||
+        p.normalize(draft.originalReference) !=
+            p.normalize(session.originalReference))
+      throw StateError('草稿不能用于其他作品');
+    final canonical = EditDraft(
+        workId: work.requestId,
+        requestId: work.requestId,
+        originalReference: session.originalReference,
+        recipe: draft.recipe,
+        updatedAt: DateTime.now().toUtc(),
+        captureRecipe: session.captureRecipe,
+        committedAtEntry: session.committedRecipe);
+    await _writeDraft(work.requestId, canonical.toJson());
+  }
+
+  Future<void> discardEditDraft(SavedWork work) async {
+    await loadEditSession(work);
+    await _writeDraft(work.requestId, null);
+  }
+
+  Future<void> _writeDraft(String id, Map<String, dynamic>? draft) {
+    final operation = _pending.then((_) async {
+      final file = await _editFile(id);
+      await file.parent.create(recursive: true);
+      await _write(file, {
+        'schemaVersion': 1,
+        'requestId': id,
+        'draft': draft,
+        'updatedAt': DateTime.now().toUtc().toIso8601String()
+      });
+    });
+    _pending =
+        operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return operation;
+  }
+
+  /// Wait for owned file handles/jobs before maintenance or test teardown.
+  Future<void> whenIdle() async {
+    do {
+      final jobs = <Future<dynamic>>[
+        ..._renders.values,
+        ..._exports.values,
+        ..._thumbnailJobs.values
+      ];
+      await Future.wait(jobs.map((job) =>
+          job.then<void>((_) {}, onError: (Object _, StackTrace __) {})));
+      await _pending;
+    } while (_renders.isNotEmpty ||
+        _exports.isNotEmpty ||
+        _thumbnailJobs.isNotEmpty);
+  }
+
+  Future<void> _write(File record, Map<String, dynamic> data) async {
+    final temp = File('${record.path}.tmp');
+    await temp.writeAsString(jsonEncode(data), flush: true);
+    if (await record.exists()) {
+      // Retain the previous valid record until the replacement is durable.
+      var valid = false;
+      try {
+        jsonDecode(await record.readAsString());
+        valid = true;
+      } catch (_) {/* Existing recovery copy stays intact. */}
+      if (valid) await record.copy('${record.path}.bak');
+    }
+    await temp.rename(record.path);
+  }
+
+  void _changed(SavedWork work) {
+    _catalog[work.requestId] = work;
+    notifyListeners();
+  }
+
+  Future<String?> bestPhoto(SavedWork work) async {
+    final rendered = work.metadata?['renderedPath'];
+    if (work.metadata?['renderStatus'] != 'failed' &&
+        rendered is String &&
+        await File(rendered).exists()) return rendered;
+    return await File(work.path).exists() ? work.path : null;
+  }
+
+  Future<String?> thumbnail(SavedWork work) {
+    final jobKey =
+        '${work.requestId}:${work.metadata?['renderedPath']}:${work.metadata?['renderStatus']}';
+    return _thumbnailJobs.putIfAbsent(jobKey, () {
+      final job = () async {
+        final source = await bestPhoto(work);
+        if (source == null) return null;
+        final stat = await File(source).stat();
+        final key =
+            '$source:${stat.modified.microsecondsSinceEpoch}:${stat.size}:${work.metadata?['renderStatus']}';
+        final current = _catalog[work.requestId] ?? work;
+        final cache =
+            await (thumbnailDirectory?.call() ?? getTemporaryDirectory());
+        final old = current.index['thumbnailRelativePath'];
+        if (current.index['thumbnailKey'] == key && old is String) {
+          final path = p.join(cache.path, old);
+          if (await File(path).exists()) return path;
+        }
+        final path = await (createThumbnail?.call(source, key) ??
+            CameraBridge.createThumbnail(source, key));
+        if (!await File(path).exists()) throw StateError('缩略图生成失败');
+        // A completed render may have changed the source during thumbnail work.
+        final latest = _catalog[work.requestId] ?? work;
+        if (await bestPhoto(latest) != source) return null;
+        await _update(work.requestId, {}, indexChanges: {
+          'thumbnailRelativePath': p.relative(path, from: cache.path),
+          'thumbnailKey': key
+        });
+        if (old is String) {
+          final previous = p.normalize(p.join(cache.path, old));
+          if (previous != path && p.isWithin(cache.path, previous)) {
+            try {
+              await File(previous).delete();
+            } catch (_) {/* Regenerable cache. */}
+          }
+        }
+        return path;
+      }();
+      return job.whenComplete(() {
+        _thumbnailJobs.remove(jobKey);
+      });
+    });
+  }
+
   Future<File> _record(String id) async => File(
       '${(await directory()).path}/${utf8.encode(id).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}.json');
-  Future<SavedWork> _update(String id, Map<String, dynamic> changes) {
+  Future<SavedWork> _update(String id, Map<String, dynamic> changes,
+      {Map<String, dynamic> indexChanges = const {}}) {
     final result = _pending.then((_) async {
       final record = await _record(id);
       final data =
           jsonDecode(await record.readAsString()) as Map<String, dynamic>;
       final stamp = await record.lastModified();
       data['metadata'] = {...(data['metadata'] as Map? ?? {}), ...changes};
-      final temp = File('${record.path}.tmp');
-      await temp.writeAsString(jsonEncode(data), flush: true);
-      await temp.rename(record.path);
+      data['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+      data['schemaVersion'] = WorkIndex.version;
+      data['index'] = {
+        ...WorkIndex.build(data, record.parent),
+        ...indexChanges
+      };
+      await _write(record, data);
       await record.setLastModified(stamp);
-      return _read(record);
+      final work = await _read(record);
+      _changed(work);
+      return work;
     });
     _pending = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
     return result;
@@ -116,7 +323,13 @@ class WorkStore {
   Future<SavedWork> export(SavedWork work) =>
       _exports.putIfAbsent(work.requestId, () async {
         try {
-          final current = await render(work);
+          final recorded = await _read(await _record(work.requestId));
+          final legacyRendered = recorded.metadata?['renderedPath'];
+          final current = recorded.metadata?['renderStatus'] != 'failed' &&
+                  legacyRendered is String &&
+                  await File(legacyRendered).exists()
+              ? recorded
+              : await render(recorded);
           final path = current.metadata?['renderedPath'] as String;
           final result = await (exportPhoto?.call(work.requestId, path) ??
               CameraBridge.exportPhoto(work.requestId, path));
@@ -186,49 +399,138 @@ class WorkStore {
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
     final record = File('${root.path}/$id.json');
-    if (await record.exists()) {
+    if (await record.exists() ||
+        await File('${record.path}.bak').exists() ||
+        await File('${record.path}.tmp').exists()) {
       final saved = await _read(record);
       if (!await File(saved.path).exists()) throw StateError('保存的原图已丢失');
       return saved;
     }
     final original = File('${root.path}/$id.jpg');
-    final temp = await source.copy('${original.path}.tmp');
-    if (await temp.length() == 0) throw StateError('照片为空');
-    await temp.rename(original.path);
-    final pending = File('${record.path}.tmp');
-    await pending.writeAsString(
-        jsonEncode({
-          'requestId': requestId,
-          'metadata': {...metadata, 'requestId': requestId},
-          'file': '$id.jpg',
-          'createdAt': DateTime.now().toUtc().toIso8601String(),
-        }),
-        flush: true);
-    await pending.rename(record.path);
-    return SavedWork(
-        requestId, original.path, {...metadata, 'requestId': requestId});
+    if (!await original.exists()) {
+      final temp = await source.copy('${original.path}.tmp');
+      if (await temp.length() == 0) throw StateError('照片为空');
+      await temp.rename(original.path);
+    } else if (await original.length() == 0) {
+      throw StateError('已有原片文件异常，已保留以便恢复');
+    }
+    final data = <String, dynamic>{
+      'requestId': requestId,
+      'metadata': {...metadata, 'requestId': requestId},
+      'file': '$id.jpg',
+      'createdAt': (metadata['captureContext'] as Map?)?['createdAt'] ??
+          metadata['createdAt'] ??
+          DateTime.now().toUtc().toIso8601String(),
+      'captureTimeSource':
+          (metadata['captureContext'] as Map?)?['createdAt'] != null
+              ? 'shutterSnapshot'
+              : metadata['createdAt'] != null
+                  ? 'captureMetadata'
+                  : 'recordCreatedAt',
+    };
+    data['schemaVersion'] = WorkIndex.version;
+    data['updatedAt'] = data['createdAt'];
+    data['index'] = WorkIndex.build(data, root);
+    await _write(record, data);
+    final work = await _read(record);
+    _changed(work);
+    return work;
   }
 
-  Future<SavedWork> _read(File record) async {
-    final json =
-        jsonDecode(await record.readAsString()) as Map<String, dynamic>;
+  Future<SavedWork> _read(File record, {bool migrate = false}) async {
+    Map<String, dynamic>? data;
+    for (final file in [
+      record,
+      File('${record.path}.bak'),
+      File('${record.path}.tmp')
+    ]) {
+      try {
+        final candidate =
+            jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+        if (candidate['requestId'] is! String || candidate['file'] is! String)
+          continue;
+        data = candidate;
+        if (file.path != record.path) {
+          await _write(record, data);
+          loadWarnings.add('已恢复一条中断记录');
+        }
+        break;
+      } catch (_) {/* Keep all originals if a record cannot be recovered. */}
+    }
+    if (data == null) throw const FormatException('作品记录损坏，原文件已保留');
+    final index = WorkIndex.build(data, record.parent);
+    if (migrate && (data['schemaVersion'] as num? ?? 0) < WorkIndex.version) {
+      final stamp = await record.lastModified();
+      data['index'] = index;
+      data['schemaVersion'] = WorkIndex.version;
+      try {
+        await _write(record, data);
+        await record.setLastModified(stamp);
+      } catch (_) {
+        loadWarnings.add('旧作品升级暂未写入，仍可读取，原记录已保留');
+      }
+    }
+    final metadata = (data['metadata'] as Map?)?.cast<String, dynamic>();
+    final rendered = index['renderedRelativePath'];
     return SavedWork(
-        json['requestId'] as String,
-        '${record.parent.path}/${json['file']}',
-        (json['metadata'] as Map?)?.cast<String, dynamic>());
+        data['requestId'] as String,
+        WorkIndex.resolve(
+            record.parent, index['originalRelativePath'] as String),
+        metadata == null
+            ? null
+            : {
+                ...metadata,
+                if (rendered is String)
+                  'renderedPath': WorkIndex.resolve(record.parent, rendered)
+              },
+        index);
   }
 
   Future<List<SavedWork>> load() async {
+    if (!_loaded) {
+      if (_loading == null) {
+        _loading = _pending.then((_) async {
+          final root = await directory();
+          if (await root.exists()) {
+            final records = await root
+                .list()
+                .where((f) =>
+                    f is File &&
+                    (f.path.endsWith('.json') ||
+                        f.path.endsWith('.json.tmp') ||
+                        f.path.endsWith('.json.bak')))
+                .toList();
+            final paths = records
+                .map((f) => f.path.replaceFirst(RegExp(r'\.(tmp|bak)$'), ''))
+                .toSet();
+            for (final path in paths) {
+              try {
+                final work = await _read(File(path), migrate: true);
+                _catalog[work.requestId] = work;
+              } catch (_) {
+                loadWarnings.add('一条作品记录无法读取，已保留以便恢复');
+              }
+            }
+          }
+          _loaded = true;
+        });
+        _pending =
+            _loading!.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      }
+      try {
+        await _loading;
+      } catch (_) {
+        _loading = null;
+        rethrow;
+      }
+    }
     await _pending;
-    final root = await directory();
-    if (!await root.exists()) return [];
-    final records = await root
-        .list()
-        .where((f) => f is File && f.path.endsWith('.json'))
-        .cast<File>()
-        .toList();
-    records
-        .sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-    return Future.wait(records.map(_read));
+    final works = _catalog.values.toList();
+    works.sort((a, b) {
+      final order = (b.capturedAt?.microsecondsSinceEpoch ?? 0)
+          .compareTo(a.capturedAt?.microsecondsSinceEpoch ?? 0);
+      return order != 0 ? order : b.requestId.compareTo(a.requestId);
+    });
+    return works;
   }
 }
