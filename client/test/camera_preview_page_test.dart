@@ -25,6 +25,7 @@ void main() {
   const camera = MethodChannel('guangji/camera');
   const permission = MethodChannel('flutter.baseflow.com/permissions/methods');
   var granted = false;
+  var fallback = false;
   var failStart = false;
   var starts = 0;
   var stops = 0;
@@ -37,6 +38,7 @@ void main() {
 
   setUp(() {
     granted = false;
+    fallback = false;
     captureGate = null;
     startGate = null;
     nativeRecipe = Map.of(cameraFilters.first.recipe);
@@ -70,7 +72,7 @@ void main() {
                   'id': f.id,
                   'name': f.name,
                   'ready': true,
-                  'previewSupported': true,
+                  'previewSupported': f.id == 'original' || !fallback,
                   'defaultStrength': f.recipe['strength'],
                   'version': 1,
                   'thumbnail': f.thumbnail,
@@ -82,10 +84,14 @@ void main() {
       }
       if (call.method == 'start') {
         starts++;
-        expect((call.arguments as Map)['lens'], 'back');
+        expectSync((call.arguments as Map)['lens'], 'back');
         if (failStart) throw PlatformException(code: 'CAMERA_START_FAILED');
         if (startGate != null) return startGate!.future;
-        return {'sessionId': 'test-$starts', 'previewFirstFrame': true};
+        return {
+          'sessionId': 'test-$starts',
+          'previewFirstFrame': true,
+          'filterPreviewUnavailable': fallback
+        };
       }
       if (call.method == 'stop') stops++;
       if (call.method == 'capture') {
@@ -110,6 +116,141 @@ void main() {
     });
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+  testWidgets(
+      'long press previews original, never focuses, and restores precise shutter recipe',
+      (tester) async {
+    granted = true;
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 16; i++) {
+      await tester.pump();
+    }
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    await tester.tap(find.text('胶片'));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+    }
+    final rect =
+        tester.getRect(find.byKey(const ValueKey('preview-focus-surface')));
+    final gesture = await tester.startGesture(
+        rect.topLeft + Offset(rect.width * .4, rect.height * .24));
+    await tester.pump(const Duration(milliseconds: 600));
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+    }
+    expect(find.text('原图'), findsOneWidget);
+    expect(nativeRecipe['id'], 'original');
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNull);
+    expect(focusCalls, isEmpty);
+    await gesture.up();
+    for (var i = 0; i < 10; i++) {
+      await tester.pump();
+    }
+    expect(find.text('原图'), findsNothing);
+    expect(nativeRecipe['id'], 'film');
+    expect(nativeRecipe['strength'], .65);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets(
+      'persistent GL fallback keeps shutter; explicit retry recovers actual capability',
+      (tester) async {
+    granted = true;
+    fallback = true;
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump();
+    }
+    expect(find.text('重试实时滤镜'), findsOneWidget);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    Future<void> retry() async {
+      await tester.runAsync(() async {
+        await tester.tap(find.text('重试实时滤镜'));
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      });
+      for (var i = 0; i < 12; i++) {
+        await tester.pump();
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 25)));
+      }
+    }
+
+    await retry();
+    expect(starts, 2);
+    expect(find.text('重试实时滤镜'), findsOneWidget);
+    fallback = false;
+    await retry();
+    expect(starts, 3);
+    expect(find.text('重试实时滤镜'), findsNothing);
+    await tester.tap(find.byTooltip('滤镜'));
+    await tester.pump();
+    expect(
+        tester.widget<InkWell>(find.byKey(const ValueKey('filter-film'))).onTap,
+        isNotNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  testWidgets(
+      'background cancels startup and late result cannot replace resumed session',
+      (tester) async {
+    granted = true;
+    final late = Completer<Map<String, dynamic>>();
+    startGate = late;
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 12; i++) {
+      await tester.pump();
+    }
+    expect(starts, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    startGate = null;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    for (var i = 0; i < 16; i++) {
+      await tester.pump();
+    }
+    expect(starts, 2);
+
+    late.complete({'sessionId': 'obsolete', 'previewFirstFrame': true});
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+    }
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    expect(stops, greaterThanOrEqualTo(1));
+    for (var i = 0; i < 2; i++) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      for (var j = 0; j < 20; j++) {
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+      expect(starts, 3 + i);
+      expect(
+          tester
+              .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+              .onPressed,
+          isNotNull);
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
       'binding without a confirmed first frame never enables the shutter and can retry',

@@ -41,6 +41,8 @@ class CameraBridge(
     private val captureRecipes = mutableMapOf<String, FilterRecipe>()
     private val capturePreviewFlags = mutableMapOf<String, Boolean>()
     private var filterApplySequence = 0
+    private val renderExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val exportExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val resourceExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val captureSequences = mutableMapOf<String, Int>()
     private val captureDiagnostics = mutableMapOf<String, Map<String, Any?>>()
@@ -105,6 +107,18 @@ class CameraBridge(
                 } catch (error: Exception) { mainHandler.post {
                     result.error("FILTER_RESOURCE_CHECK_FAILED", error.message, null)
                 } }
+            }
+            "exportPhoto" -> {
+                val args=call.arguments as? Map<*,*> ?: emptyMap<String,Any>()
+                exportExecutor.execute {
+                    try {
+                        val output=com.guangji.photoguide.render.GalleryExporter.export(activity.applicationContext,
+                            args["requestId"]?.toString().orEmpty(),args["path"]?.toString().orEmpty())
+                        mainHandler.post { result.success(output) }
+                    } catch(error: Throwable) { mainHandler.post {
+                        result.error(if(error is SecurityException && android.os.Build.VERSION.SDK_INT<29 && error.message=="STORAGE_PERMISSION_REQUIRED") "STORAGE_PERMISSION_REQUIRED" else "EXPORT_FAILED",error.message,null)
+                    } }
+                }
             }
             "renderPhoto" -> renderPhoto(call, result)
             else -> result.notImplemented()
@@ -246,21 +260,22 @@ class CameraBridge(
             result.error("BAD_REQUEST", "inputPath is required", null)
             return
         }
-        val recipe = (args["recipe"] as? Map<*, *>) ?: filterRecipe.toMap()
-        Thread {
+        val recipe = args["recipe"] as? Map<*,*>
+        if(recipe==null) { result.error("RECIPE_REQUIRED","frozen recipe required",null);return }
+        renderExecutor.execute {
             try {
                 val rendered = PhotoRenderer.render(
                     activity.applicationContext,
                     inputPath,
                     recipe,
                 )
-                mainHandler.post { result.success(rendered) }
-            } catch (exception: Exception) {
+                mainHandler.post { result.success(rendered + mapOf("requestId" to args["requestId"]?.toString().orEmpty())) }
+            } catch (exception: Throwable) {
                 mainHandler.post {
-                    result.error("RENDER_FAILED", exception.message ?: "render failed", null)
+                    result.error("RENDER_FAILED", exception.message ?: "render failed or insufficient memory", null)
                 }
             }
-        }.start()
+        }
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -276,6 +291,7 @@ class CameraBridge(
     fun dispose() {
         controller.dispose()
         resourceExecutor.shutdown()
+        renderExecutor.shutdown();exportExecutor.shutdown()
         pendingFilterRecovery = null
         eventSink = null
         methodChannel.setMethodCallHandler(null)

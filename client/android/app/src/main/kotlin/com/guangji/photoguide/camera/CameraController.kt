@@ -5,6 +5,9 @@ import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.Observer
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import android.view.View
 import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -64,6 +67,14 @@ class CameraController(
     private var currentRecipe: FilterRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
     private var previewEffect: FilterPreviewEffect? = null
     private var effectsDisabled = false
+    private var cancelLayoutWait: (() -> Unit)? = null
+    private var publicStartConfig: CameraStartConfig? = null
+    private val publicStarts=mutableListOf<(Result<CameraCapabilities>) -> Unit>()
+    init {
+        lifecycleOwner.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) { record("LIFECYCLE_STOP", "cancel preview monitoring"); stopInternal() }
+        })
+    }
     fun lastFilterRecipe(): FilterRecipe = currentRecipe
     private var resolvedRotation: Int = Surface.ROTATION_0
 
@@ -84,6 +95,9 @@ class CameraController(
         "previewFirstFrame" to previewReady, "effectsDisabled" to effectsDisabled,
         "events" to diagnosticEvents.toList(),
         "filterPerformance" to previewEffect?.performance(),
+        "lifecycle" to lifecycleOwner.lifecycle.currentState.name,
+        "viewAttached" to previewView?.isAttachedToWindow,
+        "viewWidth" to previewView?.width,"viewHeight" to previewView?.height,
     )
     private fun record(code: String, reason: String) {
         if (diagnosticEvents.size >= 48) diagnosticEvents.removeFirst()
@@ -102,9 +116,23 @@ class CameraController(
     }
 
     fun start(config: CameraStartConfig, callback: (Result<CameraCapabilities>) -> Unit) {
+        if (publicStarts.isNotEmpty()) {
+            if(publicStartConfig==config) publicStarts.add(callback)
+            else callback(Result.failure(IllegalStateException("START_BUSY")))
+            return
+        }
+        if(previewReady && currentConfig==config && camera!=null && imageCapture!=null) {
+            callback(Result.success(capabilities(camera!!,imageCapture!!,config)));return
+        }
+        publicStartConfig=config;publicStarts.add(callback)
+        // New explicit session is a new bounded GL attempt; internal fallback keeps its budget.
+        if (sessionId == null && pendingStart == null) { effectsDisabled=false;record("GL_RETRY_ENABLED","new explicit session") }
         val delivered = AtomicBoolean(false)
         startAttempt(config, { result ->
-            if (delivered.compareAndSet(false, true)) callback(result)
+            if (delivered.compareAndSet(false,true)) {
+                val waiting=publicStarts.toList();publicStarts.clear();publicStartConfig=null
+                waiting.forEach { it(result) }
+            }
         }, PreviewRecoveryBudget())
     }
 
@@ -122,8 +150,40 @@ class CameraController(
             callback(Result.failure(IllegalStateException("SESSION_ACTIVE"))); return
         }
         val view = previewView
-        if (view == null || view.width <= 0 || view.height <= 0) {
-            callback(Result.failure(IllegalStateException("PREVIEW_LAYOUT_NOT_READY"))); return
+        if (view == null) {
+            callback(Result.failure(IllegalStateException("PREVIEW_UNAVAILABLE"))); return
+        }
+        if (!PreviewLayoutPolicy.ready(view.isAttachedToWindow,view.width,view.height)) {
+            val token=++startGeneration
+            pendingStart=callback
+            val wait=LayoutWaitState(token)
+            lateinit var cleanup: () -> Unit
+            fun checkLayout() {
+                if (wait.complete(startGeneration,previewView === view &&
+                    PreviewLayoutPolicy.ready(view.isAttachedToWindow,view.width,view.height))) {
+                    cleanup();pendingStart=null
+                    record("PREVIEW_LAYOUT_READY", "attached ${view.width}x${view.height}")
+                    startAttempt(config,callback,budget)
+                }
+            }
+            val layout=View.OnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> checkLayout() }
+            val attach=object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) { checkLayout() }
+                override fun onViewDetachedFromWindow(v: View) { }
+            }
+            val timeout=Runnable {
+                if (wait.active && token==startGeneration) {
+                    wait.cancel();cleanup();pendingStart=null
+                    callback(Result.failure(IllegalStateException("PREVIEW_LAYOUT_TIMEOUT")))
+                }
+            }
+            cleanup={view.removeOnLayoutChangeListener(layout);view.removeOnAttachStateChangeListener(attach)
+                mainHandler.removeCallbacks(timeout);cancelLayoutWait=null}
+            cancelLayoutWait={wait.cancel();cleanup()}
+            view.addOnLayoutChangeListener(layout);view.addOnAttachStateChangeListener(attach)
+            mainHandler.postDelayed(timeout,3000)
+            record("PREVIEW_LAYOUT_WAIT", "await attach and positive dimensions")
+            checkLayout();return
         }
         pendingStart = callback
         previewReady = false
@@ -132,6 +192,9 @@ class CameraController(
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (generation != startGeneration || previewView !== view) return@addListener
+            if (!PreviewLayoutPolicy.ready(view.isAttachedToWindow,view.width,view.height)) {
+                pendingStart=null;startAttempt(config,callback,budget);return@addListener
+            }
             try {
                 val cameraProvider = future.get()
                 provider = cameraProvider
@@ -151,12 +214,13 @@ class CameraController(
                 analysisExecutor = executor
                 analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
                 val viewport = ViewPort.Builder(Rational(view.width, view.height), rotation).build()
+                val bindingStartedAt=System.nanoTime()
                 val frames = PreviewFrameGate(generation, !effectsDisabled)
                 fun confirmReady() {
                     if (generation != startGeneration || previewView !== view || camera == null ||
                         !frames.ready || previewReady) return
                     previewReady = true
-                    record("PREVIEW_FIRST_FRAME", "PreviewView streaming and output frame confirmed")
+                    record("PREVIEW_FIRST_FRAME", "elapsedMs=${(System.nanoTime()-bindingStartedAt)/1_000_000}; PreviewView streaming and output confirmed")
                     val completion = pendingStart
                     pendingStart = null
                     completion?.invoke(Result.success(capabilities(camera!!, capture, config)))
@@ -229,6 +293,7 @@ class CameraController(
                 val checkFrames = object : Runnable {
                     override fun run() {
                         if (generation != startGeneration) return
+                        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
                         val now = System.nanoTime()
                         val last = previewEffect?.lastFrameNanos() ?: now
                         if ((!previewReady && now - boundAt > 3_000_000_000L) ||
@@ -447,6 +512,7 @@ class CameraController(
 
     private fun stopInternal(onStopped: () -> Unit = {}) {
         startGeneration++
+        cancelLayoutWait?.invoke()
         previewReady = false
         watchdog?.let { mainHandler.removeCallbacks(it) }
         watchdog = null

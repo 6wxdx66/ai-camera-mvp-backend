@@ -11,7 +11,7 @@ data class Lut3D(
     val readMs: Double = 0.0,
     val parseMs: Double = 0.0,
 ) {
-    fun apply(r: Float, g: Float, b: Float): FloatArray {
+    fun apply(r: Float, g: Float, b: Float, output: FloatArray = FloatArray(3)): FloatArray {
         if (size <= 1) return floatArrayOf(r, g, b)
         val rf = r.coerceIn(0f, 1f) * (size - 1)
         val gf = g.coerceIn(0f, 1f) * (size - 1)
@@ -45,9 +45,13 @@ data class Lut3D(
             val c11 = lerp(channel[c011], channel[c111], tr)
             return lerp(lerp(c00, c10, tg), lerp(c01, c11, tg), tb)
         }
-        return floatArrayOf(blend(red), blend(green), blend(blue))
+        output[0]=blend(red);output[1]=blend(green);output[2]=blend(blue);return output
     }
 
+    fun previewQuantized(): Lut3D = copy(
+        red=FloatArray(red.size){(red[it].coerceIn(0f,1f)*255f+.5f).toInt()/255f},
+        green=FloatArray(green.size){(green[it].coerceIn(0f,1f)*255f+.5f).toInt()/255f},
+        blue=FloatArray(blue.size){(blue[it].coerceIn(0f,1f)*255f+.5f).toInt()/255f})
     companion object {
         private val parsed = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.FutureTask<Lut3D>>()
         fun load(context: Context, path: String): Lut3D {

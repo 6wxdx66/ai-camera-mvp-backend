@@ -24,6 +24,23 @@ Map<String, dynamic> ack(Map<String, dynamic> v) => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
+      'explicit recovery restores saved full strength only with available capability',
+      () async {
+    final c =
+        FilterController(choices: testChoices, apply: (r) async => ack(r));
+    await c.restoreRecipe({...testFilm.recipe, 'strength': .37});
+    expect(c.selectedId, 'test-film');
+    expect(c.percent, 37);
+    c.updateChoices(cameraFilters);
+    await c.flush();
+    expect(c.selectedId, 'original');
+    c.updateChoices(testChoices);
+    await c.restoreRecipe({...testFilm.recipe, 'strength': .37});
+    expect(c.selectedId, 'test-film');
+    expect(c.percent, 37);
+    c.dispose();
+  });
+  test(
       'capability refresh preserves draft strength and restore uses the full accepted recipe',
       () async {
     final calls = <Map<String, dynamic>>[];

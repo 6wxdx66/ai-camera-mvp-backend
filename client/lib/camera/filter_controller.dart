@@ -79,6 +79,77 @@ class FilterController extends ChangeNotifier {
   String? error;
   double? _draftPercent;
   bool synchronized = true;
+  bool comparing = false;
+  bool showingOriginal = false;
+  bool _endingCompare = false;
+  int _compareEpoch = 0;
+  Future<void>? _compareWork;
+  Map<String, dynamic>? _compareRecipe;
+  Future<void> beginComparison() async {
+    if (comparing || selectedId == 'original') return;
+    comparing = true;
+    _compareRecipe = null;
+    final epoch = ++_compareEpoch;
+    _notify();
+    _compareWork = () async {
+      await flush();
+      if (epoch != _compareEpoch) return;
+      _compareRecipe = Map.of(_accepted);
+      final result = await _apply(Map.of(cameraFilters.first.recipe));
+      if (epoch != _compareEpoch) return;
+      if (!_confirmed(result, cameraFilters.first.recipe))
+        throw StateError('原色预览未确认');
+      showingOriginal = true;
+      _notify();
+    }();
+    await _compareWork;
+  }
+
+  Future<void> endComparison() async {
+    if (!comparing || _endingCompare) return;
+    _endingCompare = true;
+    final epoch = _compareEpoch;
+    try {
+      try {
+        await _compareWork;
+      } catch (_) {}
+      if (epoch != _compareEpoch) return;
+      final recipe = _compareRecipe ?? Map.of(_accepted);
+      final restored = await _apply(recipe);
+      if (epoch != _compareEpoch) return;
+      if (!_confirmed(restored, recipe) ||
+          restored['version'] != recipe['version'] ||
+          ((restored['strength'] as num) - (recipe['strength'] as num)).abs() >
+              0.00001) throw StateError('滤镜恢复未确认');
+      _accepted = Map.of(restored);
+      _intent = Map.of(_accepted);
+      synchronized = true;
+      error = null;
+    } catch (failure) {
+      if (epoch == _compareEpoch) {
+        synchronized = false;
+        error = '对比结束后滤镜恢复失败，请重选滤镜';
+      }
+    } finally {
+      if (epoch == _compareEpoch) {
+        comparing = false;
+        showingOriginal = false;
+        _endingCompare = false;
+        _notify();
+      }
+    }
+  }
+
+  void cancelComparison() {
+    if (!comparing) return;
+    ++_compareEpoch;
+    comparing = false;
+    showingOriginal = false;
+    _endingCompare = false;
+    synchronized = false;
+    _notify();
+  }
+
   final List<Map<String, dynamic>> diagnostics = [];
   void _record(String code, Map<String, dynamic> values) {
     if (!kDebugMode) return;
@@ -157,7 +228,15 @@ class FilterController extends ChangeNotifier {
     await flush();
   }
 
+  Future<void> restoreRecipe(Map<String, dynamic> recipe) async {
+    await flush();
+    if (!choices.any((c) => c.id == recipe['id'] && c.available)) return;
+    _queue(Map.of(recipe));
+    await flush();
+  }
+
   Future<Map<String, dynamic>> shutterRecipe() async {
+    if (comparing) throw StateError('请松开原色对比，等待滤镜恢复后拍照');
     await flush();
     if (!synchronized || error != null) {
       throw StateError(error ?? '滤镜尚未确认，请重试后拍照');
@@ -261,6 +340,7 @@ class FilterController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    cancelComparison();
     _wanted = null;
     _timer?.cancel();
     super.dispose();

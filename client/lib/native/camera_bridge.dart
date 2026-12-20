@@ -65,9 +65,8 @@ class CameraBridge {
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
 
-  static Future<Map<String, dynamic>> setFilter(
-    Map<String, dynamic> recipe,
-  ) async {
+  static Future<Map<String, dynamic>> setFilter(Map<String, dynamic> recipe,
+      {String? requestId}) async {
     final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
       'setFilter',
       recipe,
@@ -85,13 +84,19 @@ class CameraBridge {
         .toList();
   }
 
+  static Future<Map<String, dynamic>> exportPhoto(
+      String requestId, String path) async {
+    final data = await _channel.invokeMapMethod<String, dynamic>(
+        'exportPhoto', {'requestId': requestId, 'path': path});
+    return data ?? {};
+  }
+
   static Future<Map<String, dynamic>> renderPhoto(
-    String inputPath,
-    Map<String, dynamic> recipe,
-  ) async {
+      String inputPath, Map<String, dynamic> recipe,
+      {String? requestId}) async {
     final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
       'renderPhoto',
-      {'inputPath': inputPath, 'recipe': recipe},
+      {'inputPath': inputPath, 'recipe': recipe, 'requestId': requestId},
     );
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
