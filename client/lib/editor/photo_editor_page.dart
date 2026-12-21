@@ -6,6 +6,8 @@ import 'edit_recipe.dart';
 import 'editor_controller.dart';
 import 'editor_render_adapter.dart';
 import 'crop_surface.dart';
+import '../native/camera_bridge.dart';
+import 'dart:convert';
 
 class PhotoEditorPage extends StatefulWidget {
   const PhotoEditorPage({super.key, required this.work, required this.store});
@@ -26,6 +28,51 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   bool _busy = false, _allowPop = false, _prompt = false;
   String _ratio = '自由';
   int _loadGeneration = 0;
+  bool _formal = false;
+  bool _confirmCrop = false;
+  Timer? _previewTimer;
+  int _previewSequence = 0;
+  String? _previewPath, _previewIntent;
+  void _schedulePreview() {
+    if (!_formal || _editor == null) return;
+    final recipe = _editor!.current;
+    final intent = jsonEncode(recipe.toJson());
+    if (intent == _previewIntent) return;
+    _confirmCrop = false;
+    final previous = _previewPath;
+    _previewPath = null;
+    if (previous != null)
+      unawaited(
+          File(previous).delete().catchError((Object _) => File(previous)));
+    _previewIntent = intent;
+    final sequence = ++_previewSequence;
+    _previewTimer?.cancel();
+    _previewTimer = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        final caps = await CameraBridge.getRenderCapabilities();
+        final result = await CameraBridge.renderCombined({
+          ...EditorRenderAdapter(capabilities: caps).formalRequest(recipe),
+          'inputPath': widget.work.path,
+          'requestId': widget.work.requestId,
+          'renderId': 'preview_$sequence',
+          'preview': true
+        });
+        final path = result['renderedPath'];
+        if (path is! String || !path.contains('edit_preview_')) return;
+        if (!mounted || sequence != _previewSequence) {
+          await File(path).delete();
+          return;
+        }
+        final old = _previewPath;
+        setState(() => _previewPath = path);
+        if (old != null)
+          try {
+            await File(old).delete();
+          } catch (_) {}
+      } catch (_) {/* Approximate preview stays explicitly labelled. */}
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -35,6 +82,13 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   Future<void> _load() async {
     final generation = ++_loadGeneration;
     try {
+      try {
+        _formal = EditorRenderAdapter(
+                capabilities: await CameraBridge.getRenderCapabilities())
+            .supportsFormalRender;
+      } catch (_) {
+        _formal = false;
+      }
       final session = await widget.store.loadEditSession(widget.work);
       if (!await File(widget.work.path).exists())
         throw StateError('原片已丢失，暂时无法编辑；已有成片仍可在详情查看');
@@ -71,6 +125,9 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   }
 
   void _changed() {
+    if (_editor != null) {
+      _schedulePreview();
+    }
     if (mounted) setState(() {});
   }
 
@@ -156,6 +213,25 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
     }
   }
 
+  Future<void> _commit() async {
+    if (_busy || _editor == null || _error != null) return;
+    setState(() => _busy = true);
+    try {
+      await widget.store.commitEdit(widget.work, _editor!.current);
+      if (!mounted) return;
+      _editor!.saved();
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('高清成片已保存')));
+      await _exit();
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('成片保存失败，原片、旧成片和草稿已保留，请重试')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _restore() async {
     final action = await showModalBottomSheet<String>(
         context: context,
@@ -188,6 +264,11 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
 
   @override
   void dispose() {
+    final cached = _previewPath;
+    if (cached != null)
+      unawaited(File(cached).delete().catchError((Object _) => File(cached)));
+    ++_previewSequence;
+    _previewTimer?.cancel();
     ++_loadGeneration;
     if (_listener != null) _stream?.removeListener(_listener!);
     _editor?.removeListener(_changed);
@@ -221,6 +302,14 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                       icon: const Icon(Icons.close)),
                   title: const Text('编辑'),
                   actions: [
+                    if (_formal)
+                      TextButton(
+                          onPressed: usable &&
+                                  !_busy &&
+                                  (editor.dirty || _session?.draft != null)
+                              ? _commit
+                              : null,
+                          child: const Text('保存成片')),
                     TextButton(
                         onPressed:
                             usable && !_busy && editor.dirty ? _save : null,
@@ -228,9 +317,13 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                   ]),
               body: SafeArea(
                   child: Column(children: [
-                const Padding(
+                Padding(
                     padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text('交互预览 · 原片底图，滤镜效果待接入',
+                    child: Text(
+                        _previewPath != null &&
+                                (editor?.tool != EditTool.crop || _confirmCrop)
+                            ? '正式算法降采样预览'
+                            : '交互预览 · 等待正式算法确认',
                         style: TextStyle(fontSize: 12, color: Colors.white70))),
                 Expanded(
                     child: _error != null
@@ -250,23 +343,36 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                             ? const Center(child: CircularProgressIndicator())
                             : Padding(
                                 padding: const EdgeInsets.all(16),
-                                child: CropSurface(
-                                    imageSize: _imageSize!,
-                                    crop: editor.current.crop,
-                                    ratio: CropMath.ratio(_ratio, _imageSize!),
-                                    active: editor.tool == EditTool.crop,
-                                    onChanged: (crop) {
-                                      if (!_busy)
-                                        editor.update(
-                                            editor.current.copy(crop: crop));
-                                    },
-                                    image: ColorFiltered(
-                                        colorFilter: ColorFilter.matrix(
-                                            EditorRenderAdapter()
-                                                .previewMatrix(editor.preview)),
-                                        child: Image(
-                                            image: _provider!,
-                                            fit: BoxFit.fill))))),
+                                child: _previewPath != null &&
+                                        (editor.tool != EditTool.crop ||
+                                            _confirmCrop)
+                                    ? Image.file(File(_previewPath!),
+                                        fit: BoxFit.contain)
+                                    : CropSurface(
+                                        imageSize: _imageSize!,
+                                        crop: editor.current.crop,
+                                        ratio:
+                                            CropMath.ratio(_ratio, _imageSize!),
+                                        active: editor.tool == EditTool.crop,
+                                        onChanged: (crop) {
+                                          if (!_busy)
+                                            editor.update(editor.current
+                                                .copy(crop: crop));
+                                        },
+                                        image: ColorFiltered(
+                                            colorFilter: ColorFilter.matrix(
+                                                EditorRenderAdapter()
+                                                    .previewMatrix(
+                                                        editor.preview)),
+                                            child: Image(
+                                                image: _provider!,
+                                                fit: BoxFit.fill))))),
+                if (usable && _formal && editor.tool == EditTool.crop)
+                  TextButton(
+                      onPressed: _previewPath == null
+                          ? null
+                          : () => setState(() => _confirmCrop = !_confirmCrop),
+                      child: Text(_confirmCrop ? "返回裁剪" : "查看正式预览")),
                 if (usable) ...[
                   if (editor.tool == EditTool.crop)
                     SizedBox(

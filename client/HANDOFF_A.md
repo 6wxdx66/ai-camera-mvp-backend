@@ -641,3 +641,23 @@ W04.1所有未提交成果保留，真机验收仍等待B回复，不自动改�
 pub get成功，analyze无问题，Flutter79/79、原生53/53全量通过、零失败/跳过，保留W04.1原65/53覆盖；新增14项模型/存储/界面测试。debug构建成功，v2签名同旧证书，正式LUT/缩略图逐字节校验通过。独立包calibration/builds/w042-a-debug.apk，SHA256=A34B837D91D742F6B01C506F964B76D470FD0EF3DFF4C5A053C44C8E0CB1F12A；w041旧包SHA保持3A35714062312669D7E5FE2D7D8056C0BC028C957EBE3F039494A74D7F756DA5，之前APK均保留。
 
 文件、模型、限制、日志、B对接清单及验收步骤见[W04_2_A_EDITOR_DRAFT.md](W04_2_A_EDITOR_DRAFT.md)。B需提供/确认裁剪坐标和EXIF、调色范围/单位/中性值、LUT执行顺序/色彩空间、输出规格/成功应用字段及OOM/存储错误；原片+完整配方重新渲染，失败保留旧成片。真机触摸/方向/进程中断/内存和近似预览体验待验证，正式渲染一致性未验收。未提交或推送，HEAD仍6463a74；停在W04.2-A，不进入W04.2-B/W04.3。
+
+## W04.2-B 正式组合渲染（电脑端完成，待真机）
+
+按用户本轮提供的荣耀X50i+/Android14录屏595f23a44baa61a47c4f616dd0c92882.mp4观察转记：相册/历史作品、详情左右浏览、编辑进入/裁剪调整/三滑杆/恢复与草稿提示、重启读取历史作品、返回相机预览正常。不是本机逐帧独立验收；强停后编辑参数精确恢复、跨作品草稿隔离仍待补验，冷启动缩略图等待及近似预览极端过曝仍观察，不把全部真机项目标为通过。
+
+已fetch B分支feat/w03-combined-render，代码35cbd07e4fefcb82147664663ba9863bfdfe35b1，实际最新3735654116ed73657cc2f2f6a70be14dfcd5845d，共同祖先a99ca3ca162b537ccdfb841ba89fec86a9af9c1a。以A的19640ee为基线逐逻辑接入，没有覆盖旧PhotoRenderer/CameraBridge等文件；B组合算法独立入口与A旧LUT路径共存，旧拍摄语义保留。没有merge、提交或推送。
+
+能力查询后开放正式保存。UI映射EV=exposure×2、contrast=2^contrast、saturation=1+saturation、warmth=0；裁剪LTRB转normalized_oriented XYWH，EXIF先转正一次，未知0不猜旋转、不追加前摄预览镜像。组合算法按B固定顺序运行，拍立得加白边。正式降采样确认预览与高清共用算法，拖动时近似预览明确标注；裁剪可切换正式预览。加入预览代次/过期任务跳过和缓存清理。
+
+正式保存冻结requestId/配方/renderId，从原片生成独立JPEG，校验实际回执/路径/JPEG头/参数/裁剪后更新同一作品及committedRecipe；原片和capture metadata不覆盖，失败保留旧图与草稿。索引完成后清理草稿，新版本重置导出状态，复用MediaStore导出最新成功成片。老版本备份引用保护，安全清理无引用、超时且命名明确的编辑输出。
+
+flutter pub get、analyze、debug构建成功；Flutter90/90、原生59/59通过，无跳过/降低断言。包括B新增4项契约及共享真实像素函数2项，原79/53覆盖保留。正式LUT与缩略图APK字节校验通过，Android Debug v2签名同旧证书。APK calibration/builds/w042-b-debug.apk，SHA256=3CF2257EE59396561F883BF977747DCCC6F338B209EE7A04FF96EE52D950BC33。所有旧APK保留，w042-a哈希仍A34B837D91D742F6B01C506F964B76D470FD0EF3DFF4C5A053C44C8E0CB1F12A。
+
+完整来源、修复、文件清单、限制与B步骤见[W04_2_B_COMBINED_RENDER.md](W04_2_B_COMBINED_RENDER.md)。真实Android JPEG/EXIF1～8/未知0、前后摄方向、拍立得边框、高清内存/存储和MediaStore仍待B；模拟平台和JVM不能证明真机全链路。停在W04.2-B，不进入W04.3，HEAD保持19640ee，工作区未提交。
+
+### W04.2-B 本地阶段备份说明
+
+本次仅核对并保存现有成果，不修改业务功能。B来源分支为feat/w03-combined-render，原生代码35cbd07e4fefcb82147664663ba9863bfdfe35b1，文档最新3735654116ed73657cc2f2f6a70be14dfcd5845d。实际采用选择性逐文件/逐逻辑移植及A侧兼容修复，并非完整Git合并或原提交cherry-pick；本地备份是以A当前19640ee为父提交的普通提交，不改变B提交历史。
+
+核对组合参数解析、调色/裁剪/白边算法、原生及Dart通道、B四项契约测试和正式文档已纳入；A旧PhotoRenderer、实时预览/GL缓存恢复、快门保护、缩略图、作品索引、编辑草稿及MediaStore保留。既有90项Flutter/59项原生验证记录仍保留，本次未重新运行测试，不将Git备份称为新增真机验收。仅纳入源码、测试及必要交接文档；资源已在既有历史中，APK、日志、缓存、临时文件、本机配置、密钥及私人资料不入库。仅本地提交，不推送、不强推、不合并main，停在W04.2-B等待真机验收。

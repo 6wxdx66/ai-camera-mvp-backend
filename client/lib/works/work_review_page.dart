@@ -105,8 +105,9 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
 
   String get _filterSummary {
     final data = work.metadata ?? {};
-    final recipe = data['filterRecipe'] as Map?;
-    final id = data['recipeId'] ?? recipe?['id'];
+    final edited = data['committedEditRecipe'] as Map?;
+    final recipe = (edited?['filter'] ?? data['filterRecipe']) as Map?;
+    final id = recipe?['id'] ?? data['recipeId'];
     final name = const {
           'original': '原色',
           'film': '胶片',
@@ -114,7 +115,7 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
           'instant': '拍立得'
         }[id] ??
         '滤镜未知';
-    final strength = data['strength'] ?? recipe?['strength'];
+    final strength = recipe?['strength'] ?? data['strength'];
     final percent = strength is num
         ? '${(strength * 100).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}%'
         : '强度未知';

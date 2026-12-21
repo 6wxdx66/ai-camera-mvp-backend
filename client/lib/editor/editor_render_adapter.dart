@@ -3,9 +3,33 @@ import 'edit_recipe.dart';
 
 /// Explicit boundary: no unconfirmed UI units are sent to B's LUT renderer.
 class EditorRenderAdapter {
-  bool get supportsFormalRender => false;
-  Map<String, dynamic> formalRequest(EditRecipe recipe) =>
-      throw UnsupportedError('裁剪与调色正式渲染协议尚待确认');
+  EditorRenderAdapter({this.capabilities = const {}});
+  final Map<String, dynamic> capabilities;
+  bool get supportsFormalRender =>
+      capabilities['supported'] == true &&
+      capabilities['version'] == 2 &&
+      capabilities['cropSpace'] == 'normalized_oriented';
+  Map<String, dynamic> formalRequest(EditRecipe recipe) {
+    if (!supportsFormalRender) throw UnsupportedError('组合渲染能力未就绪');
+    return {
+      'renderVersion': 2,
+      'cropSpace': 'normalized_oriented',
+      'crop': {
+        'x': recipe.crop.left,
+        'y': recipe.crop.top,
+        'w': recipe.crop.width,
+        'h': recipe.crop.height
+      },
+      'recipe': recipe.filter,
+      'filterId': recipe.filter['id'],
+      'strength':
+          recipe.filter['id'] == 'original' ? 0.0 : recipe.filter['strength'],
+      'exposureEv': recipe.exposure * 2,
+      'contrast': math.pow(2, recipe.contrast).toDouble(),
+      'saturation': 1 + recipe.saturation,
+      'warmth': 0.0
+    };
+  }
 
   /// Approximate sRGB interaction preview only. Never used to create/export JPEG.
   List<double> previewMatrix(EditRecipe recipe) {

@@ -98,6 +98,15 @@ class CameraBridge {
     return path;
   }
 
+  static Future<Map<String, dynamic>> getRenderCapabilities() async =>
+      await _channel
+          .invokeMapMethod<String, dynamic>('getRenderCapabilities') ??
+      {};
+  static Future<Map<String, dynamic>> renderCombined(
+          Map<String, dynamic> request) async =>
+      await _channel.invokeMapMethod<String, dynamic>('renderPhoto', request) ??
+      {};
+
   static Future<Map<String, dynamic>> renderPhoto(
       String inputPath, Map<String, dynamic> recipe,
       {String? requestId}) async {

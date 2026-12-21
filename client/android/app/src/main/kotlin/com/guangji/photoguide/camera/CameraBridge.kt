@@ -42,6 +42,7 @@ class CameraBridge(
     private val capturePreviewFlags = mutableMapOf<String, Boolean>()
     private var filterApplySequence = 0
     private val renderExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val editPreviewGeneration=java.util.concurrent.atomic.AtomicLong()
     private val exportExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val thumbnailExecutor=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val resourceExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -121,7 +122,29 @@ class CameraBridge(
                     } }
                 }
             }
-            "renderPhoto" -> renderPhoto(call, result)
+            "getRenderCapabilities" -> result.success(com.guangji.photoguide.render.RenderCapabilities.toMap())
+            "renderPhoto" -> {
+                val args=call.arguments as? Map<*,*> ?: emptyMap<String,Any>()
+                if(com.guangji.photoguide.render.RenderOptions.isCombinedCall(args)) {
+                    val preview=args["preview"]==true
+                    val generation=if(preview)editPreviewGeneration.incrementAndGet() else 0
+                    renderExecutor.execute {
+                        try {
+                            if(preview && generation!=editPreviewGeneration.get())throw com.guangji.photoguide.render.RenderException("RENDER_CANCELLED","preview superseded")
+                            val options=com.guangji.photoguide.render.RenderOptions.fromCall(args)
+                            val output=com.guangji.photoguide.render.CombinedRenderer.renderCombined(activity.applicationContext,args["inputPath"]?.toString().orEmpty(),options,if(args["preview"]==true)1024 else 0)
+                            if(preview && generation!=editPreviewGeneration.get()) {
+                                val path=output["renderedPath"] as? String
+                                if(path!=null && java.io.File(path).canonicalPath.startsWith(activity.cacheDir.canonicalPath+java.io.File.separator+"edit_preview_"))java.io.File(path).delete()
+                                throw com.guangji.photoguide.render.RenderException("RENDER_CANCELLED","preview superseded")
+                            }
+                            mainHandler.post { result.success(output+mapOf("requestId" to args["requestId"])) }
+                        } catch(error: Throwable) {
+                            mainHandler.post { result.error(if(error is com.guangji.photoguide.render.RenderException)error.code else if(error is OutOfMemoryError || error.message?.contains("INSUFFICIENT_RENDER_MEMORY")==true)"OUT_OF_MEMORY" else if(error is java.io.IOException)"OUTPUT_WRITE_FAILED" else "RENDER_FAILED",error.message,mapOf("success" to false,"renderVersion" to 2,"renderId" to args["renderId"],"originalPath" to args["inputPath"],"renderedPath" to null,"inputUntouched" to true)) }
+                        }
+                    }
+                } else renderPhoto(call,result)
+            }
             "createThumbnail" -> {
                 val args=call.arguments as? Map<*,*> ?: emptyMap<String,Any>()
                 thumbnailExecutor.execute {
