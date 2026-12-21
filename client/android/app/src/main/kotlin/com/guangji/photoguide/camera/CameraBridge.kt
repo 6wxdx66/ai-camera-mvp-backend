@@ -8,10 +8,14 @@ import androidx.lifecycle.LifecycleOwner
 import com.guangji.photoguide.render.FilterCatalog
 import com.guangji.photoguide.render.FilterRecipe
 import com.guangji.photoguide.render.PhotoRenderer
+import com.guangji.photoguide.render.RenderCapabilities
+import com.guangji.photoguide.render.RenderException
+import com.guangji.photoguide.render.RenderOptions
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 /**
  * Flutter <-> CameraX 的桥。
@@ -22,7 +26,8 @@ import io.flutter.plugin.common.MethodChannel
  *   capture(requestId) -> 原片路径/尺寸
  *   setControls(zoom/exposure/flash/focusX/focusY)
  *   setFilter(recipe)
- *   renderPhoto(inputPath, recipe) -> 成片路径
+ *   getRenderCapabilities() -> W03.3 组合渲染参数范围/顺序
+ *   renderPhoto(inputPath, recipe[, crop/exposureEv/contrast/saturation/warmth/outputPath]) -> 成片路径
  *
  * 事件：
  *   EventChannel 发送帧亮度/时间戳，后续可扩展场景、主体、构图和光影事件。
@@ -106,6 +111,7 @@ class CameraBridge(
                     result.error("FILTER_RESOURCE_CHECK_FAILED", error.message, null)
                 } }
             }
+            "getRenderCapabilities" -> result.success(RenderCapabilities.toMap())
             "renderPhoto" -> renderPhoto(call, result)
             else -> result.notImplemented()
         }
@@ -243,24 +249,88 @@ class CameraBridge(
         val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any>()
         val inputPath = args["inputPath"]?.toString()
         if (inputPath.isNullOrBlank()) {
-            result.error("BAD_REQUEST", "inputPath is required", null)
+            val details = renderFailureDetails(null, args, "BAD_REQUEST", "inputPath is required", null)
+            result.error("BAD_REQUEST", "inputPath is required", details)
             return
         }
-        val recipe = (args["recipe"] as? Map<*, *>) ?: filterRecipe.toMap()
+        val combined = RenderOptions.isCombinedCall(args)
+        val renderId = (args["renderId"]?.toString()
+            ?: (args["recipe"] as? Map<*, *>)?.get("renderId")?.toString())
+            ?.takeIf { it.isNotBlank() }
         Thread {
-            try {
-                val rendered = PhotoRenderer.render(
-                    activity.applicationContext,
-                    inputPath,
-                    recipe,
-                )
-                mainHandler.post { result.success(rendered) }
-            } catch (exception: Exception) {
-                mainHandler.post {
-                    result.error("RENDER_FAILED", exception.message ?: "render failed", null)
+            if (combined) {
+                val localRenderId = renderId ?: "render_${System.currentTimeMillis()}"
+                try {
+                    val options = RenderOptions.fromCall(args)
+                    val rendered = PhotoRenderer.renderCombined(
+                        activity.applicationContext,
+                        inputPath,
+                        options,
+                    )
+                    mainHandler.post { result.success(rendered) }
+                } catch (exception: Exception) {
+                    val code = if (exception is RenderException) exception.code else "RENDER_FAILED"
+                    val message = exception.message ?: "render failed"
+                    mainHandler.post {
+                        result.error(
+                            code,
+                            message,
+                            renderFailureDetails(inputPath, args, code, message, localRenderId),
+                        )
+                    }
+                }
+            } else {
+                try {
+                    val recipe = (args["recipe"] as? Map<*, *>) ?: filterRecipe.toMap()
+                    val rendered = PhotoRenderer.render(
+                        activity.applicationContext,
+                        inputPath,
+                        recipe,
+                    )
+                    mainHandler.post { result.success(rendered) }
+                } catch (exception: Exception) {
+                    val code = if (exception is RenderException) exception.code else "RENDER_FAILED"
+                    val message = exception.message ?: "render failed"
+                    mainHandler.post {
+                        result.error(
+                            code,
+                            message,
+                            renderFailureDetails(inputPath, args, code, message, renderId),
+                        )
+                    }
                 }
             }
         }.start()
+    }
+
+    private fun renderFailureDetails(
+        inputPath: String?,
+        args: Map<*, *>,
+        code: String,
+        message: String,
+        renderId: String?,
+    ): Map<String, Any?> {
+        val recipe = args["recipe"] as? Map<*, *>
+        val requestedOutput = args["outputPath"]?.toString()
+            ?: recipe?.get("outputPath")?.toString()
+        val preserved = requestedOutput
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.isFile }
+            ?.takeIf { inputPath == null || it.canonicalFile != File(inputPath).canonicalFile }
+            ?.absolutePath
+        return mapOf(
+            "success" to false,
+            "errorCode" to code,
+            "message" to message,
+            "renderVersion" to if (RenderOptions.isCombinedCall(args)) RenderCapabilities.VERSION else 1,
+            "renderId" to renderId,
+            "originalPath" to inputPath?.let { File(it).absolutePath },
+            "renderedPath" to null,
+            "preservedRenderedPath" to preserved,
+            "preservedOldOutput" to (preserved != null),
+            "inputUntouched" to true,
+        )
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {

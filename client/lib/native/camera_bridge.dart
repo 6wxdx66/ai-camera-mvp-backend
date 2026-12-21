@@ -85,13 +85,37 @@ class CameraBridge {
         .toList();
   }
 
+  static Future<Map<String, dynamic>> getRenderCapabilities() async {
+    final result =
+        await _channel.invokeMethod<Map<dynamic, dynamic>>('getRenderCapabilities');
+    return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
+  }
+
   static Future<Map<String, dynamic>> renderPhoto(
     String inputPath,
-    Map<String, dynamic> recipe,
-  ) async {
+    Map<String, dynamic> recipe, {
+    String? renderId,
+    String? outputPath,
+    Map<String, dynamic>? crop,
+    double? exposureEv,
+    double? contrast,
+    double? saturation,
+    double? warmth,
+  }) async {
+    final arguments = <String, dynamic>{
+      'inputPath': inputPath,
+      'recipe': recipe,
+      if (renderId != null) 'renderId': renderId,
+      if (outputPath != null) 'outputPath': outputPath,
+      if (crop != null) 'crop': crop,
+      if (exposureEv != null) 'exposureEv': exposureEv,
+      if (contrast != null) 'contrast': contrast,
+      if (saturation != null) 'saturation': saturation,
+      if (warmth != null) 'warmth': warmth,
+    };
     final result = await _channel.invokeMethod<Map<dynamic, dynamic>>(
       'renderPhoto',
-      {'inputPath': inputPath, 'recipe': recipe},
+      arguments,
     );
     return Map<String, dynamic>.from(result ?? <dynamic, dynamic>{});
   }
