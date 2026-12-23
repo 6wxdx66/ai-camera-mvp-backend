@@ -8,24 +8,32 @@ import android.provider.MediaStore
 import android.content.pm.PackageManager
 import android.Manifest
 import android.net.Uri
+import android.graphics.BitmapFactory
 import java.io.File
 import java.util.UUID
 
 object GalleryExporter {
-    @Synchronized fun export(context: Context,requestId: String,path: String): Map<String,Any> {
+    @Synchronized fun export(context: Context,requestId: String,path: String,kind: String? = null): Map<String,Any> {
         require(requestId.isNotBlank()) { "REQUEST_ID_REQUIRED" }
         val file=File(path)
         require(file.isFile && file.canonicalPath.startsWith(context.filesDir.canonicalPath+File.separator)) { "PRIVATE_JPEG_REQUIRED" }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        require(bounds.outMimeType == "image/jpeg" && bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "JPEG_NOT_READABLE"
+        }
         if(Build.VERSION.SDK_INT<29 && context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED)
             throw SecurityException("STORAGE_PERMISSION_REQUIRED")
         val resolver=context.contentResolver
         val preferences=context.getSharedPreferences("gallery_exports",Context.MODE_PRIVATE)
-        val key="$requestId:$path"
-        preferences.getString(key,null)?.let { previous ->
-            val valid=runCatching { resolver.openFileDescriptor(Uri.parse(previous),"r")?.use { true } ?: false }.getOrDefault(false)
+        val key="$requestId:${file.canonicalPath}"
+        val previousKey="$requestId:$path"
+        listOfNotNull(preferences.getString(key,null), preferences.getString(previousKey,null)).distinct().forEach { previous ->
+            val valid=runCatching { resolver.openFileDescriptor(Uri.parse(previous),"r")?.use { it.statSize != 0L } ?: false }.getOrDefault(false)
             if(valid) return mapOf("uri" to previous,"reused" to true)
         }
-        val name="GuangJi_${UUID.randomUUID()}.jpg"
+        val label = if (kind == "original") "Original" else "Rendered"
+        val name="GuangJi_${label}_${UUID.randomUUID()}.jpg"
         val values=ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME,name);put(MediaStore.Images.Media.MIME_TYPE,"image/jpeg")
             if(Build.VERSION.SDK_INT>=29) {
@@ -43,6 +51,9 @@ object GalleryExporter {
             if(Build.VERSION.SDK_INT>=29) check(resolver.update(uri,ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING,0) },null,null)>0)
             check(preferences.edit().putString(key,uri.toString()).commit()) { "EXPORT_RECORD_FAILED" }
             return mapOf("uri" to uri.toString(),"displayName" to name,"reused" to false)
-        } catch(error: Throwable) { resolver.delete(uri,null,null);throw error }
+        } catch(error: Throwable) {
+            runCatching { resolver.delete(uri,null,null) }.exceptionOrNull()?.let(error::addSuppressed)
+            throw error
+        }
     }
 }

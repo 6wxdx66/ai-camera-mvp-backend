@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'work_index.dart';
+import 'work_export.dart';
 import '../editor/edit_recipe.dart';
 import '../editor/editor_render_adapter.dart';
 import '../camera/capture_request.dart';
@@ -40,7 +42,8 @@ class WorkStore extends ChangeNotifier {
       String, Map<String, dynamic>, String)? renderPhoto;
   final Future<Map<String, dynamic>> Function(String, String)? exportPhoto;
   final _renders = <String, Future<SavedWork>>{};
-  final _exports = <String, Future<SavedWork>>{};
+  final _exports = <(String, WorkExportChoice), Future<WorkExportBatch>>{};
+  Future<void> _exportQueue = Future<void>.value();
   Future<void> _renderQueue = Future<void>.value();
   final Future<Directory> Function() directory;
   static final instance = WorkStore(() async =>
@@ -154,7 +157,7 @@ class WorkStore extends ChangeNotifier {
       });
 
   Future<void> _pruneEdits(Directory root) async {
-    if (_editJobs.length > 1) return;
+    if (_editJobs.length > 1 || _exports.isNotEmpty) return;
     final referenced = <String>{};
     await for (final entity in root.list()) {
       if (entity is! File ||
@@ -362,9 +365,14 @@ class WorkStore extends ChangeNotifier {
       '${(await directory()).path}/${utf8.encode(id).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}.json');
   Future<SavedWork> _update(String id, Map<String, dynamic> changes,
       {Map<String, dynamic> indexChanges = const {},
-      Map<String, dynamic> rootChanges = const {}}) {
+      Map<String, dynamic> rootChanges = const {},
+      bool Function(SavedWork)? onlyIf}) {
     final result = _pending.then((_) async {
       final record = await _record(id);
+      if (onlyIf != null) {
+        final current = await _read(record);
+        if (!onlyIf(current)) return current;
+      }
       final data =
           jsonDecode(await record.readAsString()) as Map<String, dynamic>;
       final stamp = await record.lastModified();
@@ -428,6 +436,8 @@ class WorkStore extends ChangeNotifier {
           return await _update(work.requestId, {
             'renderStatus': 'ready',
             'renderedPath': path,
+            'exportStatus': 'not_exported',
+            'exportUri': null,
             'renderApplied': rendered['renderApplied'] == true,
             'renderRecipe': recipe,
             'renderDurationMs': rendered['renderDurationMs'],
@@ -455,32 +465,215 @@ class WorkStore extends ChangeNotifier {
     });
   }
 
-  Future<SavedWork> export(SavedWork work) =>
-      _exports.putIfAbsent(work.requestId, () async {
-        try {
-          final recorded = await _read(await _record(work.requestId));
-          final legacyRendered = recorded.metadata?['renderedPath'];
-          final current = recorded.metadata?['renderStatus'] != 'failed' &&
-                  legacyRendered is String &&
-                  await File(legacyRendered).exists()
-              ? recorded
-              : await render(recorded);
-          final path = current.metadata?['renderedPath'] as String;
-          final result = await (exportPhoto?.call(work.requestId, path) ??
-              CameraBridge.exportPhoto(work.requestId, path));
-          if (result['uri'] is! String ||
-              !(result['uri'] as String).startsWith('content://'))
-            throw StateError('系统相册未确认保存成功');
-          return await _update(work.requestId,
-              {'exportStatus': 'saved', 'exportUri': result['uri']});
-        } catch (error) {
-          await _update(work.requestId,
-              {'exportStatus': 'failed', 'exportError': error.toString()});
-          rethrow;
-        } finally {
-          _exports.remove(work.requestId);
+  // Retain the previous programmatic entry point and its render-on-demand
+  // behavior. The detail menu exports existing files only.
+  Future<SavedWork> export(SavedWork work) async {
+    final record = await _read(await _record(work.requestId));
+    final current =
+        renderedExportProblem(record) == null ? record : await render(record);
+    final batch = await exportSelection(current, WorkExportChoice.rendered);
+    final error = batch.results.single.error;
+    if (error != null) throw error;
+    return _read(await _record(work.requestId));
+  }
+
+  String? renderedExportProblem(SavedWork work) {
+    final data = work.metadata ?? {};
+    if (_editJobs.containsKey(work.requestId) ||
+        data['renderStatus'] == 'processing') {
+      return '成片正在生成';
+    }
+    if (data['renderStatus'] == 'failed') return '成片生成失败';
+    final path = data['renderedPath'];
+    if (path is! String || !File(path).existsSync()) return '成片尚未生成或文件已丢失';
+    return null;
+  }
+
+  String? originalExportProblem(SavedWork work) {
+    try {
+      final file = File(work.path);
+      if (!file.existsSync()) return '原片文件已丢失';
+      final id = utf8
+          .encode(work.requestId)
+          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+          .join();
+      if (p.basename(file.resolveSymbolicLinksSync()) != '$id.jpg') {
+        return '原片路径与当前作品不匹配';
+      }
+      return null;
+    } on FileSystemException {
+      return '原片无法读取';
+    }
+  }
+
+  Future<String> _originalExportPath(SavedWork work) async {
+    final root = await (await directory()).resolveSymbolicLinks();
+    final file = File(work.path);
+    if (!await file.exists()) throw StateError('原片文件已丢失');
+    final canonical = await file.resolveSymbolicLinks();
+    final expected =
+        p.basenameWithoutExtension((await _record(work.requestId)).path);
+    if (!p.equals(p.dirname(canonical), root) ||
+        p.basename(canonical) != '$expected.jpg') {
+      throw StateError('原片路径与当前作品不匹配');
+    }
+    return canonical;
+  }
+
+  Future<WorkExportBatch> exportSelection(
+    SavedWork work,
+    WorkExportChoice choice, {
+    Future<bool> Function()? requestPermission,
+  }) {
+    final key = (work.requestId, choice);
+    return _exports.putIfAbsent(key, () {
+      // Resolve both inputs at selection time, before waiting on older exports.
+      final selected = _record(work.requestId).then(_read);
+      final operation = Future.wait<void>([
+        _exportQueue,
+        selected.then<void>((_) {}),
+      ]).then((_) async {
+        final current = await selected;
+        final kinds = switch (choice) {
+          WorkExportChoice.original => [WorkExportKind.original],
+          WorkExportChoice.rendered => [WorkExportKind.rendered],
+          WorkExportChoice.both => [
+              WorkExportKind.original,
+              WorkExportKind.rendered
+            ],
+        };
+        final paths = <WorkExportKind, String>{};
+        final errors = <WorkExportKind, Object>{};
+        for (final kind in kinds) {
+          try {
+            final String path;
+            if (kind == WorkExportKind.original) {
+              path = await _originalExportPath(current);
+            } else {
+              final problem = renderedExportProblem(current);
+              if (problem != null) throw StateError(problem);
+              path = current.metadata!['renderedPath'] as String;
+              if (exportPhoto == null) {
+                final canonical = await File(path).resolveSymbolicLinks();
+                final parent =
+                    await (await directory()).parent.resolveSymbolicLinks();
+                if (!p.isWithin(p.join(parent, 'renders'), canonical)) {
+                  if (!p.equals(
+                      canonical, await _originalExportPath(current))) {
+                    throw StateError('成片路径与当前作品不匹配');
+                  }
+                }
+              }
+            }
+            final stream = await File(path).open();
+            try {
+              final header = await stream.read(2);
+              if (header.length != 2 || header[0] != 255 || header[1] != 216) {
+                throw StateError('${kind.label}无法读取');
+              }
+            } finally {
+              await stream.close();
+            }
+            paths[kind] = path;
+          } catch (error) {
+            errors[kind] = error;
+          }
         }
+        var sameFile = false;
+        if (paths.length == 2) {
+          try {
+            sameFile = await FileSystemEntity.identical(
+                paths[WorkExportKind.original]!,
+                paths[WorkExportKind.rendered]!);
+          } on FileSystemException {
+            // Each copy still handles a source that disappeared after selection.
+          }
+        }
+        final results = <WorkExportResult>[];
+        for (final kind in kinds) {
+          final path = paths[kind];
+          if (path == null) {
+            results.add(WorkExportResult(kind, error: errors[kind]));
+            continue;
+          }
+          final same = sameFile && kind == WorkExportKind.rendered;
+          final previous = same ? results.first : null;
+          results.add(await _exportTarget(
+              current, kind, path, requestPermission, previous));
+        }
+        return WorkExportBatch(results, sameFile: sameFile);
       });
+      _exportQueue =
+          operation.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      return operation.whenComplete(() {
+        _exports.remove(key);
+      });
+    });
+  }
+
+  Future<WorkExportResult> _exportTarget(
+    SavedWork work,
+    WorkExportKind kind,
+    String path,
+    Future<bool> Function()? requestPermission,
+    WorkExportResult? sameFile,
+  ) async {
+    String? uri;
+    bool reused = false;
+    Object? failure;
+    try {
+      if (sameFile != null) {
+        if (sameFile.error != null) throw sameFile.error!;
+        uri = sameFile.uri;
+        reused = true;
+      } else {
+        Future<Map<String, dynamic>> send() =>
+            exportPhoto?.call(work.requestId, path) ??
+            CameraBridge.exportPhoto(work.requestId, path, kind: kind.name);
+        Map<String, dynamic> receipt;
+        try {
+          receipt = await send();
+        } on PlatformException catch (error) {
+          if (error.code != 'STORAGE_PERMISSION_REQUIRED' ||
+              requestPermission == null ||
+              !await requestPermission()) rethrow;
+          receipt = await send();
+        }
+        if (receipt['uri'] is! String ||
+            !(receipt['uri'] as String).startsWith('content://')) {
+          throw StateError('系统图库未确认保存');
+        }
+        uri = receipt['uri'] as String;
+        reused = receipt['reused'] == true;
+      }
+    } catch (error) {
+      failure = error;
+    }
+    final status = failure == null ? 'saved' : 'failed';
+    try {
+      await _update(
+          work.requestId,
+          kind == WorkExportKind.original
+              ? {'originalExportStatus': status, 'originalExportUri': uri}
+              : {
+                  'exportStatus': status,
+                  'exportUri': uri,
+                  'exportError': failure?.toString()
+                }, onlyIf: (latest) {
+        final actual = kind == WorkExportKind.original
+            ? latest.path
+            : latest.metadata?['renderedPath'];
+        final expected = kind == WorkExportKind.original
+            ? work.path
+            : work.metadata?['renderedPath'];
+        return actual == expected;
+      });
+    } catch (error) {
+      // A successful MediaStore write can be reused on retry even if index I/O failed.
+      if (uri == null) failure ??= error;
+    }
+    return WorkExportResult(kind, uri: uri, reused: reused, error: failure);
+  }
 
   Future<SavedWork> capture(
       String requestId, Future<Map<String, dynamic>> Function() capture) async {

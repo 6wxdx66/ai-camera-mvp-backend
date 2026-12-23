@@ -115,7 +115,7 @@ class CameraBridge(
                 exportExecutor.execute {
                     try {
                         val output=com.guangji.photoguide.render.GalleryExporter.export(activity.applicationContext,
-                            args["requestId"]?.toString().orEmpty(),args["path"]?.toString().orEmpty())
+                            args["requestId"]?.toString().orEmpty(),args["path"]?.toString().orEmpty(),args["kind"] as? String)
                         mainHandler.post { result.success(output) }
                     } catch(error: Throwable) { mainHandler.post {
                         result.error(if(error is SecurityException && android.os.Build.VERSION.SDK_INT<29 && error.message=="STORAGE_PERMISSION_REQUIRED") "STORAGE_PERMISSION_REQUIRED" else "EXPORT_FAILED",error.message,null)

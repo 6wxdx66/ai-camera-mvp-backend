@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'work_store.dart';
+import 'work_export.dart';
 import '../editor/photo_editor_page.dart';
 
 class WorkReviewPage extends StatefulWidget {
@@ -21,6 +22,7 @@ class WorkReviewPage extends StatefulWidget {
 class _WorkReviewPageState extends State<WorkReviewPage> {
   late SavedWork work;
   bool _rendering = false, _exporting = false, _original = false;
+  bool _exportMenuOpen = false;
   String? _renderError;
   final _transform = TransformationController();
   bool _zoomed = false;
@@ -77,29 +79,90 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
   }
 
   Future<void> _export() async {
-    if (_exporting || _rendering || _rendered == null) return;
-    setState(() => _exporting = true);
+    if (_exporting || _exportMenuOpen) return;
+    final selected = work;
+    final originalProblem = _store.originalExportProblem(selected);
+    final renderedProblem =
+        _rendering ? '成片正在生成' : _store.renderedExportProblem(selected);
+    _exportMenuOpen = true;
     try {
-      SavedWork result;
-      try {
-        result = await _store.export(work);
-      } on PlatformException catch (error) {
-        if (error.code != 'STORAGE_PERMISSION_REQUIRED') rethrow;
-        if (!await Permission.storage.request().isGranted)
-          throw StateError('未获得相册写入权限');
-        result = await _store.export(work);
-      }
-      if (mounted) {
-        setState(() => work = result);
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('已保存到系统相册 Pictures/光迹')));
-      }
-    } catch (error) {
+      final choice = await showModalBottomSheet<WorkExportChoice>(
+          context: context,
+          useSafeArea: true,
+          isScrollControlled: true,
+          builder: (sheet) {
+            Widget option(WorkExportChoice choice, String label, IconData icon,
+                    String? problem) =>
+                ListTile(
+                  leading: Icon(icon),
+                  title: Text(label),
+                  subtitle: problem == null ? null : Text(problem),
+                  enabled: problem == null,
+                  onTap: problem == null
+                      ? () => Navigator.pop(sheet, choice)
+                      : null,
+                );
+            return SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const ListTile(
+                      title: Text('保存到相册'),
+                      subtitle: Text('原片保存在应用内，保存后可在系统图库查看。')),
+                  option(WorkExportChoice.rendered, '保存成片',
+                      Icons.photo_outlined, renderedProblem),
+                  option(WorkExportChoice.original, '保存原片',
+                      Icons.image_outlined, originalProblem),
+                  option(
+                      WorkExportChoice.both,
+                      '同时保存两张',
+                      Icons.collections_outlined,
+                      originalProblem ?? renderedProblem),
+                  ListTile(
+                      title: const Text('取消'),
+                      onTap: () => Navigator.pop(sheet)),
+                ]),
+              ),
+            );
+          });
+      if (choice == null || !mounted) return;
+      setState(() => _exporting = true);
+      final messenger = ScaffoldMessenger.of(context);
+      final result = await _store.exportSelection(selected, choice,
+          requestPermission: () async =>
+              mounted && await Permission.storage.request().isGranted);
+      if (!messenger.mounted) return;
+      final messages = result.results.map((item) {
+        final error = item.error;
+        if (error == null)
+          return '${item.kind.label}${item.reused ? '已在图库' : '已保存'}';
+        String reason = '请单独重试';
+        if (error is PlatformException &&
+            error.code == 'STORAGE_PERMISSION_REQUIRED') {
+          reason = '未获得相册写入权限';
+        } else if (error is PlatformException &&
+            error.message == 'JPEG_NOT_READABLE') {
+          reason = '照片无法读取';
+        } else if (error is PlatformException) {
+          reason = '请检查存储空间后重试';
+        } else if (error is StateError) {
+          reason = error.message;
+        }
+        return '${item.kind.label}保存失败，$reason';
+      });
+      messenger.showSnackBar(SnackBar(
+          content: Text(
+        result.sameFile && result.results.every((item) => item.error == null)
+            ? '原片和成片是同一文件，图库保留一份副本'
+            : messages.join('。'),
+      )));
+    } catch (_) {
       if (mounted)
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('保存失败，原片和成片均保留：$error')));
+            .showSnackBar(const SnackBar(content: Text('无法读取作品，请重试')));
     } finally {
-      if (mounted) setState(() => _exporting = false);
+      _exportMenuOpen = false;
+      if (mounted && _exporting) setState(() => _exporting = false);
     }
   }
 
@@ -146,17 +209,14 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
                   ? () => setState(() => _original = !_original)
                   : null,
               child: Text(_original ? '看成片' : '看原片')),
-          TextButton(
-              onPressed: _rendered != null &&
-                      !_exporting &&
-                      work.metadata?['exportStatus'] != 'saved'
-                  ? _export
-                  : null,
-              child: Text(_exporting
-                  ? '保存中…'
-                  : work.metadata?['exportStatus'] == 'saved'
-                      ? '已保存'
-                      : '保存成片')),
+          IconButton(
+              tooltip: '保存到相册',
+              onPressed: _exporting ? null : _export,
+              icon: _exporting
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.save_alt)),
           if (kDebugMode)
             IconButton(
                 tooltip: '复制本次拍摄数据',

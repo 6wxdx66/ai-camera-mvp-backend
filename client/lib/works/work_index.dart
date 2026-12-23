@@ -73,6 +73,12 @@ class WorkIndex {
       'lutSha256': recipe['lutSha256'] ?? m['renderLutSha256'],
       'renderStatus': m['renderStatus'] ?? 'unknown',
       'exportStatus': m['exportStatus'] ?? 'unknown',
+      'originalExportStatus': m['originalExportStatus'] ?? 'unknown',
+      'originalExportUri': m['originalExportUri'],
+      'renderedExportStatus': m['exportStatus'] ?? 'unknown',
+      'renderedExportUri': m['exportUri'],
+      'renderedExportVersion':
+          rendered == null ? null : relative(root, rendered),
     };
   }
 }

@@ -84,10 +84,10 @@ class CameraBridge {
         .toList();
   }
 
-  static Future<Map<String, dynamic>> exportPhoto(
-      String requestId, String path) async {
-    final data = await _channel.invokeMapMethod<String, dynamic>(
-        'exportPhoto', {'requestId': requestId, 'path': path});
+  static Future<Map<String, dynamic>> exportPhoto(String requestId, String path,
+      {String? kind}) async {
+    final data = await _channel.invokeMapMethod<String, dynamic>('exportPhoto',
+        {'requestId': requestId, 'path': path, if (kind != null) 'kind': kind});
     return data ?? {};
   }
 
