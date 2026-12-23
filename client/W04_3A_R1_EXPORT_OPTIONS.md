@@ -30,3 +30,9 @@
 Debug 构建成功。安装包为 `client/calibration/builds/w043a-r1-debug.apk`，SHA-256 为 `AD40FC5EC49E1914CEE673C718AA9A0C8227328EC7719FA6A877BF1039AF1458`。包名 `com.guangji.photoguide`，版本 0.1.0(1)，minSdk 24，compile/targetSdk 36。Android Debug v2 签名通过，与 W04.2-B 使用同一证书。三个正式 LUT 和缩略图与源文件逐字节一致。旧 APK 保留，W04.2-B 哈希复核一致。
 
 日志在 `client/calibration/builds/w043a-r1-*.log`。最终 Flutter 结果以 `w043a-r1-test.log` 为准。工作区保留开发改动，HEAD 仍为基线。停在 W04.3a-R1 等待 B 验收。
+
+## 真机回执
+
+荣耀 X50i+（Android 14）真机主流程通过。B 的录屏 `356689691f5c5f845567913e18cd66c3.mp4` 显示三个导出选项正常，同时保存后系统图库可查看原片与成片。删除成片副本后可重新保存，已有原片副本可复用。再次编辑可保存新版成片，强停重开后仍可查看原片与成片。录屏中未观察到应用内作品重复。
+
+仍未完全验证两份副本均有效时重复导出的新增数量、手机原片逐字节完整性、低存储及部分失败在真机上的表现、旧版 Android 权限兼容性。
