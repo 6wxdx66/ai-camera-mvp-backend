@@ -13,6 +13,9 @@ data class ShutterDecision(
  * 它只做“是否应该拍”的判断，不直接写文件；CameraController 负责
  * requestId 去重和串行拍照。倒计时/取消/会话切换由调用方在外部管理。
  */
+@Deprecated(
+    "W04.3b: legacy score-based gate, not connected to production. W10 rebuilds condition-based shutter gate.",
+)
 class ShutterGate(
     private val minScore: Int = 80,
     private val maxFrameAgeMs: Long = 300,
