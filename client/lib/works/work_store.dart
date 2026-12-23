@@ -202,18 +202,20 @@ class WorkStore extends ChangeNotifier {
               'lutSha256': metadata['renderLutSha256'],
           }
         : null;
-    final committedRaw = (data['editing'] as Map?)?['committedRecipe'];
+    final editing = data['editing'] as Map?;
+    final committedRaw = editing?['committedRecipe'];
     final committed = committedRaw is Map
         ? EditRecipe.fromJson(Map<String, dynamic>.from(committedRaw))
         : null;
     EditDraft? draft;
     String? warning;
     final file = await _editFile(work.requestId);
-    if (await file.exists()) {
-      try {
+    try {
+      if (await file.exists()) {
         final envelope = jsonDecode(await file.readAsString()) as Map;
         if (envelope['schemaVersion'] != 1 ||
-            envelope['requestId'] != work.requestId)
+            envelope['requestId'] != work.requestId ||
+            !envelope.containsKey('draft'))
           throw const FormatException('草稿版本或作品不匹配');
         if (envelope['draft'] != null) {
           draft = EditDraft.fromJson(
@@ -222,13 +224,18 @@ class WorkStore extends ChangeNotifier {
               draft.workId != work.requestId ||
               p.normalize(draft.originalReference) != p.normalize(reference))
             throw const FormatException('草稿照片引用不匹配');
+          // A stop between publishing the index and clearing this render's
+          // draft must not bring the already committed draft back on restart.
+          if (committed != null &&
+              envelope['editRenderId'] != null &&
+              envelope['editRenderId'] == editing?['renderId']) {
+            draft = null;
+          }
         }
-      } on FileSystemException {
-        rethrow;
-      } catch (_) {
-        draft = null;
-        warning = '这份草稿无法读取，原片和已有成片未改变';
       }
+    } catch (_) {
+      draft = null;
+      warning = '这份草稿无法读取，原片和已有成片未改变';
     }
     // Never resurrect a discarded/corrupt draft from a stale .bak or .tmp.
     return EditSession(

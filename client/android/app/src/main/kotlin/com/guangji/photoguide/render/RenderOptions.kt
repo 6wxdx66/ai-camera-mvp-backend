@@ -47,6 +47,7 @@ data class RenderOptions(
     val crop: RenderCrop = RenderCrop(),
     val outputPath: String? = null,
     val renderId: String? = null,
+    val cropPreset: RenderCropPreset? = null,
 ) {
     fun normalized(): RenderOptions = copy(
         strength = strength.coerceIn(0f, 1f),
@@ -60,11 +61,11 @@ data class RenderOptions(
         private val TOP_LEVEL_COMBINED_KEYS = setOf(
             "filterId", "lutStrength", "crop", "cropRect", "cropSpace",
             "exposureEv", "exposure", "contrast", "saturation", "warmth",
-            "outputPath", "renderId", "renderVersion",
+            "outputPath", "renderId", "renderVersion", "cropPreset",
         )
         private val NESTED_COMBINED_KEYS = setOf(
             "filterId", "lutStrength", "crop", "cropRect", "cropSpace",
-            "exposureEv", "exposure", "outputPath", "renderId", "renderVersion",
+            "exposureEv", "exposure", "outputPath", "renderId", "renderVersion", "cropPreset",
         )
 
         /** 判断是否走组合渲染；旧 inputPath + recipe 继续走原静态渲染。 */
@@ -114,6 +115,10 @@ data class RenderOptions(
                 crop = crop,
                 outputPath = get("outputPath")?.toString(),
                 renderId = get("renderId")?.toString(),
+                cropPreset = get("cropPreset")?.let { raw ->
+                    RenderCropPreset.entries.find { it.name == raw }
+                        ?: throw RenderException("INVALID_CROP", "unknown crop preset")
+                },
             ).normalized()
             if (!options.exposureEv.isFinite() || !options.contrast.isFinite() ||
                 !options.saturation.isFinite() || !options.warmth.isFinite() ||
@@ -168,6 +173,7 @@ object RenderCapabilities {
             "lutStrength" to mapOf("min" to 0.0, "max" to 1.0, "default" to "per filter", "unit" to "blend factor"),
             "crop" to mapOf(
                 "space" to "normalized_oriented",
+                "presets" to RenderCropPreset.entries.map { it.name },
                 "x" to mapOf("min" to 0.0, "max" to 1.0),
                 "y" to mapOf("min" to 0.0, "max" to 1.0),
                 "w" to mapOf("min" to 0.0, "max" to 1.0),

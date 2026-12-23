@@ -176,6 +176,8 @@ void main() {
         'renderedPath': output.path,
         'originalPath': args['inputPath'],
         'version': 1,
+        'cropWidth': 20,
+        'cropHeight': 20,
         'width': 20,
         'height': 30
       };
@@ -190,11 +192,20 @@ void main() {
       ('film', .37),
       ('ccd', .82),
       ('instant', .25),
+      ('instant', .8),
       ('instant', 0.0),
+      ('ccd', .82),
+      ('film', .37),
       ('original', 0.0)
     ]) {
-      work = await store.commitEdit(work,
-          EditRecipe(filter: {'id': id, 'version': 1, 'strength': strength}));
+      work = await store.commitEdit(
+          work,
+          EditRecipe(
+              crop: const Rect.fromLTWH(0, .125, 1, .75),
+              cropPreset: CropPreset.square,
+              contrast: .1,
+              filter: {'id': id, 'version': 1, 'strength': strength}));
+      expect(work.metadata!['editRenderReceipt']['cropPreset'], 'square');
       expect(outputs.add(work.metadata!['renderedPath'] as String), isTrue);
       expect(await File(work.path).readAsBytes(), before);
       expect(work.metadata!['originalExportUri'], originalUri);
@@ -214,6 +225,8 @@ void main() {
         (await restoredStore.loadEditSession(reloaded)).committedRecipe!.filter,
         {'id': 'original', 'version': 1, 'strength': 0.0});
     expect(await File(reloaded.path).readAsBytes(), before);
+    expect((await restoredStore.loadEditSession(reloaded)).initial.cropPreset,
+        CropPreset.square);
     expect(reloaded.metadata!['originalExportUri'], originalUri);
   });
 

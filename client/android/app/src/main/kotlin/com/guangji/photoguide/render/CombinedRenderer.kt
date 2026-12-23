@@ -60,7 +60,10 @@ private fun readExifOrientation(file: File)=ExifInterface(file).getAttributeInt(
             }
             val sourceWidth = oriented.width
             val sourceHeight = oriented.height
-            val cropped = cropBitmap(oriented, crop)
+            val fullSource = orientedSize(bounds.outWidth, bounds.outHeight, exifOrientation)
+            val pixels = pixelCrop(crop, PixelSize(sourceWidth, sourceHeight), options.cropPreset, fullSource)
+            val cropped = if (pixels.width == sourceWidth && pixels.height == sourceHeight) oriented
+                else Bitmap.createBitmap(oriented, pixels.left, pixels.top, pixels.width, pixels.height)
             val croppedFinal = if (cropped !== oriented) {
                 release(oriented)
                 keep(cropped)
@@ -81,7 +84,9 @@ private fun readExifOrientation(file: File)=ExifInterface(file).getAttributeInt(
             val graded = keep(grade(croppedFinal, options, lut))
             release(croppedFinal)
             val finalBitmap = if (info.id == "instant") {
-                val bordered = keep(addInstantBorder(graded))
+                val fullWidth = if (sample == 1) cropWidth
+                    else pixelCrop(crop, fullSource, options.cropPreset).width
+                val bordered = keep(addInstantBorder(graded, renderBorder(info.id, cropWidth, fullWidth)))
                 release(graded)
                 bordered
             } else {
@@ -147,28 +152,11 @@ private fun readExifOrientation(file: File)=ExifInterface(file).getAttributeInt(
                 "inputUntouched" to true,
                 "replacedExistingOutput" to replacedExisting,
                 "renderMode" to "combined",
-            )
+            ) + (options.cropPreset?.let { mapOf("cropPreset" to it.name) } ?: emptyMap())
         } finally {
             live.keys.forEach { if (!it.isRecycled) it.recycle() }
             live.clear()
         }
-    }
-
-    private fun cropBitmap(
-        source: Bitmap,
-        crop: RenderCrop,
-    ): Bitmap {
-        val width = source.width
-        val height = source.height
-        val left = (crop.x * width).toInt().coerceIn(0, width - 1)
-        val top = (crop.y * height).toInt().coerceIn(0, height - 1)
-        val right = ((crop.x + crop.w) * width).toInt().coerceAtMost(width)
-        val bottom = ((crop.y + crop.h) * height).toInt().coerceAtMost(height)
-        if (right - left < 1 || bottom - top < 1) {
-            throw RenderException("INVALID_CROP", "crop resolves to empty rectangle")
-        }
-        if (left == 0 && top == 0 && right == width && bottom == height) return source
-        return Bitmap.createBitmap(source, left, top, right - left, bottom - top)
     }
 
     private fun grade(
@@ -232,16 +220,15 @@ private fun readExifOrientation(file: File)=ExifInterface(file).getAttributeInt(
         return candidate to false
     }
 
-    private fun addInstantBorder(source: Bitmap): Bitmap {
-        val border = (source.width * 0.035f).toInt().coerceAtLeast(12)
+    private fun addInstantBorder(source: Bitmap, border: RenderBorder): Bitmap {
         val output = Bitmap.createBitmap(
-            source.width + border * 2,
-            source.height + border * 2 + border / 2,
+            source.width + border.side * 2,
+            source.height + border.side + border.bottom,
             Bitmap.Config.ARGB_8888,
         )
         val canvas = Canvas(output)
         canvas.drawColor(android.graphics.Color.rgb(250, 247, 238))
-        canvas.drawBitmap(source, border.toFloat(), border.toFloat(), null)
+        canvas.drawBitmap(source, border.side.toFloat(), border.side.toFloat(), null)
         return output
     }
 

@@ -82,7 +82,8 @@ class EditorController extends ChangeNotifier {
       };
   void resetCurrent() {
     if (tool == EditTool.crop) {
-      update(current.copy(crop: EditRecipe().crop));
+      update(
+          current.copy(crop: EditRecipe().crop, cropPreset: CropPreset.free));
     } else if (tool == EditTool.filter) {
       selectFilter(EditorFilterCatalog.original);
     } else {

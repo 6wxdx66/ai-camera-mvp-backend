@@ -14,6 +14,8 @@ class EditorRenderAdapter {
     return {
       'renderVersion': 2,
       'cropSpace': 'normalized_oriented',
+      if (recipe.cropPreset != CropPreset.free)
+        'cropPreset': recipe.cropPreset.name,
       'crop': {
         'x': recipe.crop.left,
         'y': recipe.crop.top,
@@ -49,6 +51,11 @@ class EditorRenderAdapter {
         ['strength', 'exposureEv', 'contrast', 'saturation', 'warmth']
             .every((key) => matchesNumber(result[key], request[key])) &&
         result['cropSpace'] == request['cropSpace'] &&
+        result['cropPreset'] == request['cropPreset'] &&
+        (recipe.cropPreset != CropPreset.square ||
+            (result['cropWidth'] is int &&
+                (result['cropWidth'] as int) > 0 &&
+                result['cropWidth'] == result['cropHeight'])) &&
         crop is Map &&
         ['x', 'y', 'w', 'h']
             .every((key) => matchesNumber(crop[key], expectedCrop[key]));

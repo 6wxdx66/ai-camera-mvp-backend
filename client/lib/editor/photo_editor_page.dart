@@ -30,7 +30,6 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   Size? _imageSize;
   String? _error;
   bool _busy = false, _allowPop = false, _prompt = false;
-  String _ratio = '自由';
   int _loadGeneration = 0;
   EditorRenderAdapter _renderer = EditorRenderAdapter();
   bool get _formal => _renderer.supportsFormalRender;
@@ -326,15 +325,12 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
             ])));
     if (!mounted || _editor == null) return;
     if (action == 'tool') {
-      if (_editor!.tool == EditTool.crop) _ratio = '自由';
       _editor!.resetCurrent();
     }
     if (action == 'entry') {
-      _ratio = '自由';
       _editor!.restoreEntry();
     }
     if (action == 'original') {
-      _ratio = '自由';
       _editor!.restoreOriginal();
     }
   }
@@ -465,8 +461,9 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                                     : CropSurface(
                                         imageSize: _imageSize!,
                                         crop: editor.current.crop,
-                                        ratio:
-                                            CropMath.ratio(_ratio, _imageSize!),
+                                        ratio: CropMath.ratio(
+                                            editor.current.cropPreset.label,
+                                            _imageSize!),
                                         active: editor.tool == EditTool.crop,
                                         onChanged: (crop) {
                                           if (!_busy)
@@ -495,47 +492,38 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                             children: [
-                              for (final choice in [
-                                '自由',
-                                '原始',
-                                '1:1',
-                                '4:3',
-                                '16:9'
-                              ])
+                              for (final preset in CropPreset.values)
                                 Padding(
                                     padding: const EdgeInsets.symmetric(
                                         horizontal: 3),
                                     child: ChoiceChip(
                                         label: Text(_imageSize!.width <
                                                 _imageSize!.height
-                                            ? choice == '4:3'
+                                            ? preset == CropPreset.fourThree
                                                 ? '3:4'
-                                                : choice == '16:9'
+                                                : preset ==
+                                                        CropPreset.sixteenNine
                                                     ? '9:16'
-                                                    : choice
-                                            : choice),
-                                        selected: _ratio == choice,
+                                                    : preset.label
+                                            : preset.label),
+                                        selected:
+                                            editor.current.cropPreset == preset,
                                         onSelected: _busy
                                             ? null
                                             : (_) {
-                                                setState(() => _ratio = choice);
                                                 editor.update(editor.current
                                                     .copy(
+                                                        cropPreset: preset,
                                                         crop: CropMath.fitRatio(
                                                             editor.current.crop,
                                                             CropMath.ratio(
-                                                                choice,
+                                                                preset.label,
                                                                 _imageSize!),
                                                             _imageSize!
                                                                 .aspectRatio)));
                                               })),
                               TextButton(
-                                  onPressed: _busy
-                                      ? null
-                                      : () {
-                                          setState(() => _ratio = '自由');
-                                          editor.resetCurrent();
-                                        },
+                                  onPressed: _busy ? null : editor.resetCurrent,
                                   child: const Text('重置裁剪'))
                             ]))
                   else if (editor.tool == EditTool.filter)

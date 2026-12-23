@@ -3,10 +3,22 @@ import 'dart:math' as math;
 import 'dart:ui';
 import '../camera/capture_request.dart';
 
+enum CropPreset {
+  free('自由'),
+  original('原始'),
+  square('1:1'),
+  fourThree('4:3'),
+  sixteenNine('16:9');
+
+  const CropPreset(this.label);
+  final String label;
+}
+
 /// A-only UI contract, not the native PhotoRenderer protocol.
 class EditRecipe {
   EditRecipe(
       {this.crop = const Rect.fromLTWH(0, 0, 1, 1),
+      this.cropPreset = CropPreset.free,
       this.exposure = 0,
       this.contrast = 0,
       this.saturation = 0,
@@ -27,17 +39,20 @@ class EditRecipe {
     }
   }
   final Rect crop;
+  final CropPreset cropPreset;
   final double exposure, contrast, saturation;
   final Map<String, dynamic> filter;
   static const cropSpace = 'oriented_original_normalized';
   EditRecipe copy(
           {Rect? crop,
+          CropPreset? cropPreset,
           double? exposure,
           double? contrast,
           double? saturation,
           Map<String, dynamic>? filter}) =>
       EditRecipe(
           crop: crop ?? this.crop,
+          cropPreset: cropPreset ?? this.cropPreset,
           exposure: exposure ?? this.exposure,
           contrast: contrast ?? this.contrast,
           saturation: saturation ?? this.saturation,
@@ -46,6 +61,7 @@ class EditRecipe {
         'version': 1,
         'parameterSpace': 'uiNormalized_v1',
         'cropSpace': cropSpace,
+        if (cropPreset != CropPreset.free) 'cropPreset': cropPreset.name,
         'crop': {
           'left': crop.left,
           'top': crop.top,
@@ -64,6 +80,9 @@ class EditRecipe {
       throw const FormatException('草稿参数版本暂不支持');
     final c = data['crop'] as Map;
     return EditRecipe(
+        cropPreset: data['cropPreset'] == null
+            ? CropPreset.free
+            : CropPreset.values.byName(data['cropPreset'] as String),
         crop: Rect.fromLTRB(
             (c['left'] as num).toDouble(),
             (c['top'] as num).toDouble(),

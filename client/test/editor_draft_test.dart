@@ -193,6 +193,7 @@ void main() {
     const channel = MethodChannel('guangji/camera');
     const paths = MethodChannel('plugins.flutter.io/path_provider');
     final requests = <Map<String, dynamic>>[];
+    final previewRequests = <Map<String, dynamic>>[];
     late SavedWork work;
     late Directory renders;
     await tester.runAsync(() async {
@@ -210,8 +211,10 @@ void main() {
       }
       if (call.method != 'renderPhoto') return null;
       final args = Map<String, dynamic>.from(call.arguments as Map);
-      if (args['preview'] == true)
+      if (args['preview'] == true) {
+        previewRequests.add(args);
         throw PlatformException(code: 'TEMPORARY_FAILURE');
+      }
       requests.add(args);
       // The fixture is only a stand-in for the native JPEG at this boundary.
       final out = File(p.join(renders.path, '${args['renderId']}.jpg'));
@@ -224,7 +227,9 @@ void main() {
         'renderedPath': out.path,
         'lutSha256': (args['recipe'] as Map)['lutSha256'],
         'width': 10,
-        'height': 10
+        'height': 10,
+        'cropWidth': 10,
+        'cropHeight': 10,
       };
     });
     addTearDown(() {
@@ -240,6 +245,11 @@ void main() {
             .widget<TextButton>(find.widgetWithText(TextButton, '保存成片'))
             .onPressed,
         isNull);
+    await tester.tap(find.widgetWithText(ChoiceChip, '1:1'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    final squarePreview = previewRequests.last;
+    expect(squarePreview['cropPreset'], 'square');
     final tool = find.text('滤镜');
     await tester.ensureVisible(tool);
     await tester.tap(tool);
@@ -271,6 +281,8 @@ void main() {
     expect(requests.single['inputPath'], work.path);
     expect(requests.single['filterId'], 'ccd');
     expect(requests.single['strength'], .82);
+    expect(requests.single['cropPreset'], squarePreview['cropPreset']);
+    expect(requests.single['crop'], squarePreview['crop']);
     final stored = await disk(tester, () => store.loadEditSession(work));
     expect(stored.committedRecipe!.filter['strength'], .82);
     expect(stored.captureRecipe!['strength'], .8157);
@@ -279,6 +291,11 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     await openEditor(tester, work);
+    expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '1:1'))
+            .selected,
+        isTrue);
     await tester.ensureVisible(tool);
     await tester.pumpAndSettle();
     await tester.tap(tool);
@@ -536,16 +553,91 @@ void main() {
     final before = await record.readAsBytes();
     final jpeg = await File(a.path).readAsBytes();
     await store.saveEditDraft(
-        a, draft(a, s, s.initial.copy(exposure: .7, contrast: -.2)));
+        a,
+        draft(
+            a,
+            s,
+            s.initial.copy(
+                exposure: .7,
+                contrast: -.2,
+                crop: const Rect.fromLTWH(0, .125, 1, .75),
+                cropPreset: CropPreset.square,
+                filter: {'id': 'film', 'version': 1, 'strength': .37})));
+    final other = await store.loadEditSession(b);
+    await store.saveEditDraft(
+        b,
+        draft(
+            b,
+            other,
+            other.initial.copy(
+                saturation: .4,
+                crop: const Rect.fromLTWH(.1, .2, .7, .5),
+                cropPreset: CropPreset.sixteenNine,
+                filter: {'id': 'ccd', 'version': 1, 'strength': .82})));
     final restart = WorkStore(() async => root);
     final loaded = await restart.loadEditSession(a);
     expect(loaded.draft!.recipe.exposure, .7);
     expect(loaded.draft!.captureRecipe!['strength'], .8157);
-    expect((await restart.loadEditSession(b)).draft, isNull);
+    expect(loaded.initial.cropPreset, CropPreset.square);
+    expect(loaded.initial.filter['strength'], .37);
+    expect(loaded.initial.crop, const Rect.fromLTWH(0, .125, 1, .75));
+    final restoredB = await restart.loadEditSession(b);
+    expect(restoredB.initial.cropPreset, CropPreset.sixteenNine);
+    expect(restoredB.initial.crop, const Rect.fromLTWH(.1, .2, .7, .5));
+    expect(restoredB.initial.filter['strength'], .82);
+    expect(restoredB.initial.saturation, .4);
+    expect(restoredB.initial.exposure, 0);
     expect((await restart.load()).length, 2);
     expect(await record.readAsBytes(), before);
     expect(await File(a.path).readAsBytes(), jpeg);
     expect(loaded.committedRecipe, isNull);
+    final renders = await Directory(p.join(temp.path, 'renders')).create();
+    const channel = MethodChannel('guangji/camera');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getRenderCapabilities') {
+        return {
+          'supported': true,
+          'version': 2,
+          'cropSpace': 'normalized_oriented'
+        };
+      }
+      final args = Map<String, dynamic>.from(call.arguments as Map);
+      expect(args['inputPath'], a.path);
+      expect(args['requestId'], 'a');
+      expect(args['filterId'], 'film');
+      expect(args['cropPreset'], 'square');
+      final output = await source.copy(p.join(renders.path, 'a-edit.jpg'));
+      return {
+        ...args,
+        'success': true,
+        'originalPath': a.path,
+        'renderedPath': output.path,
+        'version': 1,
+        'width': 20,
+        'height': 20,
+        'cropWidth': 20,
+        'cropHeight': 20
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await restart.commitEdit(a, loaded.initial);
+    final nextStart = WorkStore(() async => root);
+    expect(
+        (await nextStart.loadEditSession(a))
+            .committedRecipe!
+            .same(loaded.initial),
+        isTrue);
+    expect((await nextStart.loadEditSession(a)).draft, isNull);
+    expect((await nextStart.loadEditSession(b)).initial.same(restoredB.initial),
+        isTrue);
+    await nextStart.discardEditDraft(b);
+    expect(
+        (await WorkStore(() async => root).loadEditSession(b)).draft, isNull);
+    expect((await nextStart.loadEditSession(a)).initial.same(loaded.initial),
+        isTrue);
+    expect(await File(a.path).readAsBytes(), jpeg);
   });
   test(
       'committed edit recipe is read separately and is not overwritten by draft saving or discard',
@@ -581,7 +673,49 @@ void main() {
     expect(restored.initial.crop, crop);
     expect(restored.initial.exposure, .25);
     expect(restored.initial.filter['id'], 'original');
+    expect(restored.initial.cropPreset, CropPreset.free);
     expect(restored.captureRecipe!['id'], 'ccd');
+  });
+  test(
+      'interrupted draft replacement keeps confirmed data and an already committed owner stays cleared',
+      () async {
+    final work = await photo('interrupted-editor');
+    final session = await store.loadEditSession(work);
+    final recipe = session.initial.copy(
+        exposure: .35,
+        crop: const Rect.fromLTWH(0, .125, 1, .75),
+        cropPreset: CropPreset.square);
+    await store.saveEditDraft(work, draft(work, session, recipe));
+    final file =
+        File(p.join(root.path, 'edit_drafts', '${hex(work.requestId)}.json'));
+    final draftBytes = await file.readAsBytes();
+    await File('${file.path}.tmp').writeAsString('{interrupted');
+    final restarted = WorkStore(() async => root);
+    expect(
+        (await restarted.loadEditSession(work)).initial.same(recipe), isTrue);
+    expect(await file.readAsBytes(), draftBytes);
+    final envelope = jsonDecode(await file.readAsString()) as Map;
+    envelope['editRenderId'] = 'completed-render';
+    await file.writeAsString(jsonEncode(envelope));
+    final index = File(p.join(root.path, '${hex(work.requestId)}.json'));
+    final data = jsonDecode(await index.readAsString()) as Map;
+    data['editing'] = {
+      'renderId': 'completed-render',
+      'committedRecipe': recipe.toJson()
+    };
+    await index.writeAsString(jsonEncode(data));
+    final reloaded = await restarted.loadEditSession(work);
+    expect(reloaded.draft, isNull);
+    expect(reloaded.initial.same(recipe), isTrue);
+    expect(await File(work.path).exists(), isTrue);
+    // A later explicit save has no render owner and remains authoritative.
+    final next = recipe.copy(saturation: -.15);
+    await restarted.saveEditDraft(work, draft(work, reloaded, next));
+    expect(
+        (await WorkStore(() async => root).loadEditSession(work))
+            .initial
+            .same(next),
+        isTrue);
   });
   test(
       'discard tombstone wins over stale backup and corrupt draft never affects the photo',
