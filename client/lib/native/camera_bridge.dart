@@ -9,6 +9,12 @@ class CameraBridge {
   static const MethodChannel _channel = MethodChannel('guangji/camera');
   static const EventChannel _events = EventChannel('guangji/camera/events');
 
+  static Future<bool> claimStartupRenderCleanup() async =>
+      await _channel.invokeMethod<bool>('claimStartupRenderCleanup') ?? false;
+
+  static Future<void> finishStartupRenderCleanup() =>
+      _channel.invokeMethod<void>('finishStartupRenderCleanup');
+
   static Stream<Map<String, dynamic>> get events => _events
       .receiveBroadcastStream()
       .map((event) => Map<String, dynamic>.from(event as Map));

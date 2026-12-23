@@ -10,6 +10,7 @@ import 'camera/camera_preview_page.dart';
 import 'local_mock.dart';
 import 'works/work_store.dart';
 import 'works/work_review_page.dart';
+import 'works/render_cleanup.dart';
 
 /// 默认离线 Mock：不需要服务器、不需要网络。
 /// 以后接真实 AI 时，把这里改成 false，并配置下面的 API_BASE。
@@ -25,7 +26,11 @@ const String kDefaultApiBase = String.fromEnvironment(
 /// 运行时使用的后端地址，设置里改了之后立刻生效。
 String apiBase = kDefaultApiBase;
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
+    await cleanRendersBeforeLaunch();
+  }
   runApp(const PhotoGuideApp());
 }
 

@@ -32,6 +32,10 @@ class CameraBridge(
     messenger: BinaryMessenger,
     lifecycleOwner: LifecycleOwner,
 ) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
+    private companion object {
+        // MethodChannel handlers run on the Android main thread.
+        val startupCleanup = StartupRenderCleanupGate()
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val methodChannel = MethodChannel(messenger, "guangji/camera")
     private val eventChannel = EventChannel(messenger, "guangji/camera/events")
@@ -81,6 +85,11 @@ class CameraBridge(
         result: MethodChannel.Result,
     ) {
         when (call.method) {
+            "claimStartupRenderCleanup" -> startupCleanup.claim { result.success(it) }
+            "finishStartupRenderCleanup" -> {
+                startupCleanup.finish()
+                result.success(null)
+            }
             "start" -> start(call, result)
             "stop" -> {
                 controller.stop {
