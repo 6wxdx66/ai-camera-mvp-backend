@@ -60,7 +60,6 @@ class FrameAnalyzer(
                     "height" to image.height,
                     "scene" to "unknown",
                     "subjects" to emptyList<Map<String, Any>>(),
-                    "score" to null,
                     "timestampMs" to now,
                 ),
             )

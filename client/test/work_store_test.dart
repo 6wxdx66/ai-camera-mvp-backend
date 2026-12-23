@@ -50,6 +50,7 @@ void main() {
     final root = await Directory('D:/DevTemp').createTemp('w023-metadata-');
     final store = WorkStore(() async => root);
     final path = File('test/fixtures/capture.jpg').absolute.path;
+    final rendered = await File(path).copy('${root.path}/fixture-render.jpg');
     for (final id in ['first', 'second']) {
       await store.capture(
           id,
@@ -57,8 +58,10 @@ void main() {
                 'requestId': id,
                 'path': path,
                 'aspectRatio': id == 'first' ? '4:3' : '1:1',
+                if (id == 'first') 'score': 96,
                 'originalPath': path,
-                'renderedPath': null,
+                'renderedPath': id == 'first' ? rendered.path : null,
+                if (id == 'first') 'renderStatus': 'ready',
                 'recipeId': id == 'first' ? 'film' : 'ccd',
                 'recipeVersion': 1,
                 'strength': id == 'first' ? .65 : .60,
@@ -76,6 +79,8 @@ void main() {
     expect(records, hasLength(2));
     for (final record in records) {
       expect(record.metadata!['requestId'], record.requestId);
+      expect(
+          record.metadata!['score'], record.requestId == 'first' ? 96 : null);
       expect(record.metadata!['aspectRatio'],
           record.requestId == 'first' ? '4:3' : '1:1');
       expect(record.metadata!['cropSpace'], 'normalized_capture');
@@ -83,7 +88,12 @@ void main() {
           record.requestId == 'first' ? 'film' : 'ccd');
       expect(record.metadata!['strength'],
           record.requestId == 'first' ? .65 : .60);
-      expect(record.metadata!['renderedPath'], isNull);
+      if (record.requestId == 'first') {
+        expect(await File((await store.bestPhoto(record))!).readAsBytes(),
+            await rendered.readAsBytes());
+      } else {
+        expect(record.metadata!['renderedPath'], isNull);
+      }
       expect(record.metadata!['filterAppliedToCapture'], isFalse);
       expect(await File(record.path).exists(), isTrue);
     }

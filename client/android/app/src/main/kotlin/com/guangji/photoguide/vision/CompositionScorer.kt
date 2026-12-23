@@ -53,6 +53,7 @@ data class CompositionWeights(
  *
  * 缺主体返回 null，避免空画面也有高分。
  */
+@Deprecated("W04.3b: legacy composition-score experiment, not connected to production.")
 object CompositionScorer {
     fun score(
         primary: SubjectBox?,

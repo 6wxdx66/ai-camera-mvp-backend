@@ -15,9 +15,9 @@
 
 配置在 `assets/rules/composition_rules.json`。
 
-## 评分
+## 历史评分实验
 
-手册公式：
+V12 已取消产品打分。以下公式保留用于理解已弃用的原生实验及历史单测。
 
 ```text
 P = max(0, 1 - d / 0.35)

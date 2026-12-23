@@ -15,30 +15,12 @@ class LocalMock {
 
     final base = _scenarios[_random.nextInt(_scenarios.length)];
     final result = Map<String, dynamic>.from(base);
-    result['score'] = _random.nextInt(101);
     result['session_id'] = 'local_${DateTime.now().millisecondsSinceEpoch}';
     result['mode'] = 'local-mock';
     return result;
   }
 
-  /// 模拟前后对比，不需要上传两张图。
-  static Future<Map<String, dynamic>> compare() async {
-    await Future<void>.delayed(const Duration(milliseconds: 250));
-
-    final before = 55 + _random.nextInt(31); // 55~85
-    final after = min(100, before + 3 + _random.nextInt(13));
-    return {
-      'score_before': before,
-      'score_after': after,
-      'improvements': [
-        '调整后主体更突出，画面更稳。',
-        '光线更均匀，脸部细节更容易看清。',
-      ],
-      'image_url': '',
-    };
-  }
-
-  /// 三组内置场景。评分会在 analyze() 里随机生成 0~100。
+  /// 三组离线演示场景。
   static final List<Map<String, dynamic>> _scenarios = [
     {
       'scene': 'portrait',
@@ -79,8 +61,7 @@ class LocalMock {
       'explanation': {
         'title': '逆光人像：先保住脸，再保留氛围',
         'summary': '逆光不是越亮越好，先让脸部有细节，再用轮廓光讲氛围。',
-        'detail_content':
-            '逆光时，背景亮度通常比人脸高很多，相机的自动测光会被亮背景'
+        'detail_content': '逆光时，背景亮度通常比人脸高很多，相机的自动测光会被亮背景'
             '带走，导致人脸欠曝。最稳的做法是让模特面向光源，或让光从'
             '45° 侧前方照到脸上。如果追求发丝光，可以保留逆光，但一定要'
             '对脸部测光并适当加曝光。先保证眼睛和皮肤有细节，再考虑背景的'
@@ -126,8 +107,7 @@ class LocalMock {
       'explanation': {
         'title': '水平线：风景照的稳定器',
         'summary': '风景照里，地平线先要平，再谈三分法。',
-        'detail_content':
-            '人眼对水平线非常敏感，哪怕只有 2° 的倾斜，也会让画面像要'
+        'detail_content': '人眼对水平线非常敏感，哪怕只有 2° 的倾斜，也会让画面像要'
             '滑下去。拍摄风景时先打开网格线，让地平线贴住一条横线，'
             '再决定把它放在画面的哪个高度。地平线居中会平均分割画面，'
             '容易呆板；放在下三分之一，天空更开阔；放在上三分之一，'
@@ -173,8 +153,7 @@ class LocalMock {
       'explanation': {
         'title': '45° 侧光：让食物有立体感',
         'summary': '顶光拍扁，侧光拍出纹理和体积。',
-        'detail_content':
-            '食物摄影最怕正上方硬光，阴影会压在盘子下面，食材看起来'
+        'detail_content': '食物摄影最怕正上方硬光，阴影会压在盘子下面，食材看起来'
             '干瘪。窗边的侧光会让食物表面形成明暗过渡，酱汁有高光，'
             '边缘有阴影，体积感就出来了。拍摄时让光从 45° 侧前方来，'
             '再在暗部放一张白纸补光，阴影不会死黑。角度上，45° 俯拍'

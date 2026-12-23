@@ -64,7 +64,6 @@ class _HomePageState extends State<HomePage> {
   File? _after;
   AnalyzeResult? _beforeResult;
   AnalyzeResult? _afterResult;
-  CompareResult? _compare;
   bool _loading = false;
   String? _error;
 
@@ -103,13 +102,11 @@ class _HomePageState extends State<HomePage> {
       if (after) {
         _after = file;
         _afterResult = null;
-        _compare = null;
       } else {
         _before = file;
         _beforeResult = null;
         _after = null;
         _afterResult = null;
-        _compare = null;
       }
       _error = null;
     });
@@ -126,13 +123,11 @@ class _HomePageState extends State<HomePage> {
       if (after) {
         _after = file;
         _afterResult = null;
-        _compare = null;
       } else {
         _before = file;
         _beforeResult = null;
         _after = null;
         _afterResult = null;
-        _compare = null;
       }
       _error = null;
     });
@@ -183,26 +178,6 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _comparePhotos() async {
-    if (_before == null || _after == null) return;
-
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-
-    try {
-      final result = await Api.compare(_before!, _after!);
-      if (!mounted) return;
-      setState(() => _compare = result);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = _cleanError(e));
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
   String _cleanError(Object e) => e.toString().replaceFirst('Exception: ', '');
 
   Future<void> _editServer() async {
@@ -236,7 +211,6 @@ class _HomePageState extends State<HomePage> {
           value.endsWith('/') ? value.substring(0, value.length - 1) : value;
       _beforeResult = null;
       _afterResult = null;
-      _compare = null;
       _error = null;
     });
   }
@@ -280,17 +254,6 @@ class _HomePageState extends State<HomePage> {
           const SizedBox(height: 16),
           _photoCard(
               title: '调整后', file: _after, result: _afterResult, after: true),
-          const SizedBox(height: 16),
-          if (_before != null && _after != null)
-            FilledButton.icon(
-              onPressed: _loading ? null : _comparePhotos,
-              icon: const Icon(Icons.compare_arrows),
-              label: const Text('看看前后差别'),
-            ),
-          if (_compare != null) ...[
-            const SizedBox(height: 16),
-            _compareCard(_compare!),
-          ],
           if (_error != null) ...[
             const SizedBox(height: 12),
             _errorBox(_error!),
@@ -322,17 +285,9 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w600),
-                ),
-                const Spacer(),
-                if (result != null) _scoreChip(result.score),
-              ],
-            ),
+            Text(title,
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
             const SizedBox(height: 10),
             if (file == null)
               _placeholder()
@@ -364,6 +319,7 @@ class _HomePageState extends State<HomePage> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
+                    key: ValueKey(after ? 'pick-after' : 'pick-before'),
                     onPressed: _loading ? null : () => _pick(after),
                     icon: const Icon(Icons.photo_camera_outlined, size: 18),
                     label: const Text('拍照/相册'),
@@ -372,6 +328,7 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.tonalIcon(
+                    key: ValueKey(after ? 'analyze-after' : 'analyze-before'),
                     onPressed: (_loading || file == null)
                         ? null
                         : () => _analyze(after),
@@ -444,26 +401,6 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _scoreChip(int score) {
-    final color = score >= 85
-        ? Colors.green
-        : score >= 70
-            ? Colors.orange
-            : Colors.red;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        '$score 分',
-        style:
-            TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
-      ),
-    );
-  }
-
   Widget _issueTile(Issue issue) {
     final color = switch (issue.level) {
       'high' => Colors.redAccent,
@@ -529,12 +466,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _explanationCard(ExplanationCard explanation) {
-    return Container(
+    return Material(
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: const Color(0xFFF2F6F4),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      color: const Color(0xFFF2F6F4),
+      borderRadius: BorderRadius.circular(10),
       child: ExpansionTile(
         tilePadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -575,62 +510,6 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _compareCard(CompareResult result) {
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: Colors.black12),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              '对比结果',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '调整前 ${result.scoreBefore} 分，调整后 ${result.scoreAfter} 分',
-              style: const TextStyle(fontSize: 13, height: 1.4),
-            ),
-            const SizedBox(height: 8),
-            ...result.improvements.map(
-              (text) => Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Icon(Icons.check_circle,
-                        size: 16, color: Colors.green),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(text,
-                          style: const TextStyle(fontSize: 13, height: 1.4)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (result.imageUrl.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.network(
-                  '$apiBase${result.imageUrl}',
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                ),
-              ),
-            ],
-          ],
-        ),
       ),
     );
   }
@@ -731,7 +610,6 @@ class _OverlayPainter extends CustomPainter {
 
 class AnalyzeResult {
   AnalyzeResult({
-    required this.score,
     required this.issues,
     required this.suggestions,
     required this.summary,
@@ -743,7 +621,6 @@ class AnalyzeResult {
     required this.imageUrl,
   });
 
-  final int score;
   final List<Issue> issues;
   final List<Suggestion> suggestions;
   final String summary;
@@ -758,8 +635,8 @@ class AnalyzeResult {
     final overlay = (json['overlay'] as Map?)?.cast<String, dynamic>() ?? {};
     final faceJson = (overlay['face'] as Map?)?.cast<String, dynamic>();
     return AnalyzeResult(
-      score: (json['score'] as num?)?.toInt() ?? 0,
-      summary: json['summary'] as String? ?? '',
+      summary: (json['summary'] as String? ?? '')
+          .replaceFirst(RegExp(r'^(构图很稳|整体不错|还有提升空间|建议先调整)。'), ''),
       sceneLabel:
           json['scene_label'] as String? ?? json['scene'] as String? ?? '',
       explanation: json['explanation'] is Map
@@ -858,31 +735,6 @@ class FaceBox {
   }
 }
 
-class CompareResult {
-  CompareResult({
-    required this.scoreBefore,
-    required this.scoreAfter,
-    required this.improvements,
-    required this.imageUrl,
-  });
-
-  final int scoreBefore;
-  final int scoreAfter;
-  final List<String> improvements;
-  final String imageUrl;
-
-  factory CompareResult.fromJson(Map<String, dynamic> json) {
-    return CompareResult(
-      scoreBefore: (json['score_before'] as num?)?.toInt() ?? 0,
-      scoreAfter: (json['score_after'] as num?)?.toInt() ?? 0,
-      improvements: ((json['improvements'] as List?) ?? [])
-          .map((item) => item.toString())
-          .toList(),
-      imageUrl: json['image_url'] as String? ?? '',
-    );
-  }
-}
-
 class Api {
   static Future<AnalyzeResult> analyze(File file) async {
     // 离线模式：直接读本地 mock，不发任何网络请求。
@@ -899,22 +751,6 @@ class Api {
     request.files.add(await http.MultipartFile.fromPath('file', file.path));
     final data = await _send(request);
     return AnalyzeResult.fromJson(data);
-  }
-
-  static Future<CompareResult> compare(File before, File after) async {
-    if (kUseLocalMock) {
-      final data = await LocalMock.compare();
-      return CompareResult.fromJson(data);
-    }
-
-    final request = http.MultipartRequest(
-      'POST',
-      Uri.parse('$apiBase/api/compare'),
-    );
-    request.files.add(await http.MultipartFile.fromPath('before', before.path));
-    request.files.add(await http.MultipartFile.fromPath('after', after.path));
-    final data = await _send(request);
-    return CompareResult.fromJson(data);
   }
 
   static Future<Map<String, dynamic>> _send(

@@ -618,6 +618,18 @@ void main() {
     await tester.tap(find.byTooltip('滤镜'));
     await tester.pump();
     expect(find.text('胶片'), findsOneWidget);
+    for (final legacy in <Map<String, dynamic>>[
+      {},
+      {'score': null},
+      {'score': 95},
+    ]) {
+      tester.binding.channelBuffers.push(
+          'guangji/camera/events',
+          const StandardMethodCodec().encodeSuccessEnvelope(
+              {'type': 'frame', 'brightness': 118.0, ...legacy}),
+          (_) {});
+      await tester.pump();
+    }
     for (var i = 0; i < 2; i++) {
       await tester.runAsync(() async {
         await tester.tap(find.byTooltip('拍照'));
