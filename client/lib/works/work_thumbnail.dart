@@ -32,6 +32,7 @@ class _WorkThumbnailState extends State<WorkThumbnail> {
   Widget build(BuildContext context) => ColoredBox(
       color: Colors.white10,
       child: FutureBuilder<String?>(
+        key: ObjectKey(_image),
         future: _image,
         builder: (context, snapshot) => snapshot.hasData
             ? Image.file(File(snapshot.data!),

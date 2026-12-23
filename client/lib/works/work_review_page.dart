@@ -26,6 +26,7 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
   String? _renderError;
   final _transform = TransformationController();
   bool _zoomed = false;
+  int _refreshGeneration = 0;
   WorkStore get _store => widget.store ?? WorkStore.instance;
   String? get _rendered => work.metadata?['renderStatus'] != 'failed' &&
           work.metadata?['renderedPath'] is String &&
@@ -44,10 +45,13 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
 
   void _changed() => unawaited(_refresh());
   Future<void> _refresh() async {
+    final generation = ++_refreshGeneration;
     try {
       final works = await _store.load();
       for (final item in works) {
-        if (item.requestId == widget.work.requestId && mounted) {
+        if (item.requestId == widget.work.requestId &&
+            mounted &&
+            generation == _refreshGeneration) {
           setState(() => work = item);
           break;
         }
@@ -69,8 +73,8 @@ class _WorkReviewPageState extends State<WorkReviewPage> {
       _renderError = null;
     });
     try {
-      final next = await _store.render(work);
-      if (mounted) setState(() => work = next);
+      await _store.render(work);
+      if (mounted) await _refresh();
     } catch (error) {
       if (mounted) setState(() => _renderError = '成片处理失败，原片已保留：$error');
     } finally {

@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import '../camera/capture_request.dart';
 import '../works/work_store.dart';
 import 'edit_recipe.dart';
 import 'editor_controller.dart';
+import 'editor_filter_catalog.dart';
 import 'editor_render_adapter.dart';
 import 'crop_surface.dart';
 import '../native/camera_bridge.dart';
-import 'dart:convert';
 
 class PhotoEditorPage extends StatefulWidget {
   const PhotoEditorPage({super.key, required this.work, required this.store});
@@ -28,49 +32,100 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   bool _busy = false, _allowPop = false, _prompt = false;
   String _ratio = '自由';
   int _loadGeneration = 0;
-  bool _formal = false;
+  EditorRenderAdapter _renderer = EditorRenderAdapter();
+  bool get _formal => _renderer.supportsFormalRender;
+  EditorFilterCatalog _filters =
+      const EditorFilterCatalog([EditorFilterCatalog.original]);
+  EditRecipe? _savedRecipe;
+  bool _filterCatalogFailed = false;
   bool _confirmCrop = false;
   Timer? _previewTimer;
   int _previewSequence = 0;
-  String? _previewPath, _previewIntent;
-  void _schedulePreview() {
-    if (!_formal || _editor == null) return;
-    final recipe = _editor!.current;
-    final intent = jsonEncode(recipe.toJson());
-    if (intent == _previewIntent) return;
-    _confirmCrop = false;
-    final previous = _previewPath;
-    _previewPath = null;
-    if (previous != null)
-      unawaited(
-          File(previous).delete().catchError((Object _) => File(previous)));
-    _previewIntent = intent;
-    final sequence = ++_previewSequence;
+  String? _previewPath, _previewError;
+  EditRecipe? _previewIntent;
+
+  void _invalidatePreview() {
+    ++_previewSequence;
     _previewTimer?.cancel();
+    final path = _previewPath;
+    _previewPath = null;
+    if (path != null) unawaited(_deletePreview(path));
+  }
+
+  Future<void> _deletePreview(String path) async {
+    final file = File(path);
+    unawaited(FileImage(file).evict());
+    try {
+      await file.delete();
+    } on FileSystemException {
+      // Android may already have evicted this temporary file.
+    }
+  }
+
+  void _schedulePreview() {
+    if (!_formal || _editor == null || _busy) return;
+    final recipe = _editor!.current;
+    if (_previewIntent?.same(recipe) == true) return;
+    _confirmCrop = false;
+    _invalidatePreview();
+    _previewError = null;
+    _previewIntent = recipe;
+    if (!_filters.supports(recipe.filter)) return;
+    final sequence = _previewSequence;
+    final work = widget.work;
     _previewTimer = Timer(const Duration(milliseconds: 350), () async {
+      String? ownedPath;
       try {
-        final caps = await CameraBridge.getRenderCapabilities();
+        final cache = await getTemporaryDirectory();
+        if (!mounted || sequence != _previewSequence) return;
+        final request = _renderer.formalRequest(recipe);
+        final renderId = 'preview_${CaptureRequest.newId()}';
         final result = await CameraBridge.renderCombined({
-          ...EditorRenderAdapter(capabilities: caps).formalRequest(recipe),
-          'inputPath': widget.work.path,
-          'requestId': widget.work.requestId,
-          'renderId': 'preview_$sequence',
+          ...request,
+          'inputPath': work.path,
+          'requestId': work.requestId,
+          'renderId': renderId,
           'preview': true
         });
         final path = result['renderedPath'];
-        if (path is! String || !path.contains('edit_preview_')) return;
-        if (!mounted || sequence != _previewSequence) {
-          await File(path).delete();
-          return;
+        if (path is String &&
+            p.equals(p.dirname(p.normalize(path)), p.normalize(cache.path)) &&
+            RegExp(r'^edit_preview_[0-9a-f-]+\.jpg$')
+                .hasMatch(p.basename(path))) {
+          ownedPath = path;
         }
-        final old = _previewPath;
-        setState(() => _previewPath = path);
-        if (old != null)
-          try {
-            await File(old).delete();
-          } catch (_) {}
-      } catch (_) {/* Approximate preview stays explicitly labelled. */}
+        if (!mounted || sequence != _previewSequence) return;
+        if (ownedPath == null ||
+            result['success'] != true ||
+            result['renderVersion'] != 2 ||
+            result['renderId'] != renderId ||
+            result['requestId'] != work.requestId ||
+            result['originalPath'] is! String ||
+            !p.equals(result['originalPath'] as String, work.path) ||
+            !EditorRenderAdapter.matchesRecipe(result, request, recipe) ||
+            !await File(ownedPath).exists()) {
+          throw StateError('预览回执与本次编辑不匹配');
+        }
+        if (!mounted || sequence != _previewSequence) return;
+        setState(() => _previewPath = ownedPath);
+        ownedPath = null;
+      } catch (error) {
+        if (mounted && sequence == _previewSequence) {
+          setState(() => _previewError = _renderError(error, preview: true));
+        }
+      } finally {
+        if (ownedPath != null) await _deletePreview(ownedPath);
+      }
     });
+  }
+
+  String _renderError(Object error, {required bool preview}) {
+    if (error is PlatformException &&
+        const {'UNKNOWN_FILTER', 'LUT_LOAD_FAILED', 'FILTER_NOT_READY'}
+            .contains(error.code)) {
+      return '滤镜资源不可用，请重试或选择其他滤镜';
+    }
+    return preview ? '正式预览未完成，请重试' : '成片保存失败，原片、旧成片和草稿已保留，请重试';
   }
 
   @override
@@ -82,20 +137,32 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   Future<void> _load() async {
     final generation = ++_loadGeneration;
     try {
+      final renderer = EditorRenderAdapter(
+          capabilities: await CameraBridge.getRenderCapabilities()
+              .catchError((Object _) => <String, dynamic>{}));
+      EditorFilterCatalog? catalog;
       try {
-        _formal = EditorRenderAdapter(
-                capabilities: await CameraBridge.getRenderCapabilities())
-            .supportsFormalRender;
+        catalog = await EditorFilterCatalog.load();
       } catch (_) {
-        _formal = false;
+        // The original and the user's existing photos remain available.
       }
       final session = await widget.store.loadEditSession(widget.work);
       if (!await File(widget.work.path).exists())
         throw StateError('原片已丢失，暂时无法编辑；已有成片仍可在详情查看');
       if (!mounted || generation != _loadGeneration) return;
+      _renderer = renderer;
+      _filters =
+          catalog ?? const EditorFilterCatalog([EditorFilterCatalog.original]);
+      _filterCatalogFailed = catalog == null;
+      EditRecipe resolved(EditRecipe recipe) =>
+          recipe.copy(filter: _filters.resolve(recipe.filter));
+      _savedRecipe = resolved(session.savedRecipe);
       _session = session;
       _editor?.dispose();
-      _editor = EditorController(session.initial)..addListener(_changed);
+      _editor = EditorController(resolved(session.initial))
+        ..addListener(_changed);
+      _previewIntent = null;
+      _schedulePreview();
       if (_listener != null) _stream?.removeListener(_listener!);
       _error = null;
       _imageSize = null;
@@ -214,21 +281,31 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   }
 
   Future<void> _commit() async {
-    if (_busy || _editor == null || _error != null) return;
+    final recipe = _editor?.current;
+    if (_busy ||
+        _error != null ||
+        recipe == null ||
+        !_filters.supports(recipe.filter) ||
+        recipe.same(_savedRecipe!)) return;
     setState(() => _busy = true);
+    _invalidatePreview();
+    _previewIntent = null;
     try {
-      await widget.store.commitEdit(widget.work, _editor!.current);
+      await widget.store.commitEdit(widget.work, recipe);
       if (!mounted) return;
       _editor!.saved();
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('高清成片已保存')));
       await _exit();
-    } catch (_) {
+    } catch (error) {
       if (mounted)
         ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('成片保存失败，原片、旧成片和草稿已保留，请重试')));
+            SnackBar(content: Text(_renderError(error, preview: false))));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && !_allowPop) {
+        setState(() => _busy = false);
+        _schedulePreview();
+      }
     }
   }
 
@@ -264,11 +341,7 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
 
   @override
   void dispose() {
-    final cached = _previewPath;
-    if (cached != null)
-      unawaited(File(cached).delete().catchError((Object _) => File(cached)));
-    ++_previewSequence;
-    _previewTimer?.cancel();
+    _invalidatePreview();
     ++_loadGeneration;
     if (_listener != null) _stream?.removeListener(_listener!);
     _editor?.removeListener(_changed);
@@ -280,11 +353,14 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
   Widget build(BuildContext context) {
     final editor = _editor;
     final usable = editor != null && _imageSize != null && _error == null;
+    final supported =
+        editor != null && _filters.supports(editor.current.filter);
     const tools = {
       EditTool.crop: '裁剪',
       EditTool.exposure: '曝光',
       EditTool.contrast: '对比度',
-      EditTool.saturation: '饱和度'
+      EditTool.saturation: '饱和度',
+      EditTool.filter: '滤镜',
     };
     return PopScope(
         canPop: _allowPop || (!_busy && editor?.dirty != true),
@@ -306,7 +382,8 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                       TextButton(
                           onPressed: usable &&
                                   !_busy &&
-                                  (editor.dirty || _session?.draft != null)
+                                  supported &&
+                                  !editor.current.same(_savedRecipe!)
                               ? _commit
                               : null,
                           child: const Text('保存成片')),
@@ -317,14 +394,41 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                   ]),
               body: SafeArea(
                   child: Column(children: [
-                Padding(
-                    padding: EdgeInsets.symmetric(vertical: 6),
-                    child: Text(
-                        _previewPath != null &&
-                                (editor?.tool != EditTool.crop || _confirmCrop)
-                            ? '正式算法降采样预览'
-                            : '交互预览 · 等待正式算法确认',
-                        style: TextStyle(fontSize: 12, color: Colors.white70))),
+                if (usable)
+                  Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                              !supported
+                                  ? '原有滤镜不可用，请明确选择替换滤镜'
+                                  : _previewError ??
+                                      (!_formal
+                                          ? '交互预览 · 当前只能保存草稿'
+                                          : _filterCatalogFailed
+                                              ? '滤镜目录读取失败'
+                                              : _previewPath != null &&
+                                                      (editor.tool !=
+                                                              EditTool.crop ||
+                                                          _confirmCrop)
+                                                  ? '正式算法降采样预览'
+                                                  : '交互预览 · 等待正式算法确认'),
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white70)),
+                          if (supported && _previewError != null)
+                            TextButton(
+                                onPressed: _busy
+                                    ? null
+                                    : () {
+                                        _previewIntent = null;
+                                        _changed();
+                                      },
+                                child: const Text('重试预览')),
+                        ],
+                      )),
                 Expanded(
                     child: _error != null
                         ? Center(
@@ -347,7 +451,17 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                                         (editor.tool != EditTool.crop ||
                                             _confirmCrop)
                                     ? Image.file(File(_previewPath!),
-                                        fit: BoxFit.contain)
+                                        fit: BoxFit.contain,
+                                        errorBuilder: (_, __, ___) => Center(
+                                            child: TextButton(
+                                                onPressed: _busy
+                                                    ? null
+                                                    : () {
+                                                        _previewIntent = null;
+                                                        _changed();
+                                                      },
+                                                child:
+                                                    const Text('预览图片无法打开，重试'))))
                                     : CropSurface(
                                         imageSize: _imageSize!,
                                         crop: editor.current.crop,
@@ -424,6 +538,8 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                                         },
                                   child: const Text('重置裁剪'))
                             ]))
+                  else if (editor.tool == EditTool.filter)
+                    _filterControls(editor, supported)
                   else
                     SizedBox(
                         height: 88,
@@ -466,5 +582,63 @@ class _PhotoEditorPageState extends State<PhotoEditorPage> {
                 ],
               ])),
             )));
+  }
+
+  Widget _filterControls(EditorController editor, bool supported) {
+    final selected = _filters.find(editor.current.filter['id']);
+    final strength = editor.current.filter['strength'];
+    final percent = strength is num ? strength.toDouble() * 100 : 0.0;
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      SizedBox(
+        height: 67,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          scrollDirection: Axis.horizontal,
+          itemCount: _filters.filters.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 6),
+          itemBuilder: (context, index) {
+            final filter = _filters.filters[index];
+            return ChoiceChip(
+              key: ValueKey('editor-filter-${filter.id}'),
+              selected: supported && filter.id == selected?.id,
+              onSelected: _busy ? null : (_) => editor.selectFilter(filter),
+              showCheckmark: false,
+              label: Column(mainAxisSize: MainAxisSize.min, children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: Image.asset(filter.thumbnail,
+                      width: 43,
+                      height: 29,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const SizedBox(
+                          width: 43,
+                          height: 29,
+                          child: Icon(Icons.photo_outlined, size: 18))),
+                ),
+                Text(filter.name, style: const TextStyle(fontSize: 12)),
+              ]),
+            );
+          },
+        ),
+      ),
+      if (supported && selected != null && selected.id != 'original')
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            Text(
+                '强度 ${percent.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '')}%'),
+            Expanded(
+                child: Slider(
+              key: const ValueKey('editor-filter-strength'),
+              value: percent.clamp(0, 100),
+              min: 0,
+              max: 100,
+              onChanged: _busy
+                  ? null
+                  : (value) => editor.setFilterStrength(selected, value),
+            )),
+          ]),
+        ),
+    ]);
   }
 }

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:photo_app/editor/edit_recipe.dart';
 import 'package:photo_app/editor/editor_controller.dart';
+import 'package:photo_app/editor/editor_filter_catalog.dart';
 import 'package:photo_app/editor/editor_render_adapter.dart';
 import 'package:photo_app/editor/crop_surface.dart';
 import 'package:photo_app/editor/photo_editor_page.dart';
@@ -130,6 +131,253 @@ void main() {
     await tester.tap(find.text('详情入口'));
     await settle(tester);
   }
+
+  test(
+      'catalog resolves legacy recipes and remembers exact per-filter strengths',
+      () async {
+    final catalog = await EditorFilterCatalog.load();
+    expect(catalog.filters.map((item) => item.id),
+        ['original', 'film', 'ccd', 'instant']);
+    final film = catalog.find('film')!;
+    final ccd = catalog.find('ccd')!;
+    final instant = catalog.find('instant')!;
+    final start = EditRecipe(
+        exposure: .2,
+        crop: const Rect.fromLTWH(.1, .1, .8, .8),
+        filter: catalog.resolve({'id': 'film', 'strength': .3701}));
+    final editor = EditorController(start);
+    expect(catalog.resolve({})['id'], 'original');
+    expect(catalog.resolve({'id': 'ccd'})['id'], 'original');
+    expect(catalog.resolve({'id': 'ccd', 'strength': .82}), ccd.recipe(.82));
+    expect(catalog.resolve(instant.recipe(.25)), instant.recipe(.25));
+    final obsolete = {...film.recipe(.37), 'version': 99};
+    expect(catalog.resolve(obsolete), obsolete);
+    expect(catalog.supports(obsolete), isFalse);
+    expect(
+        catalog.supports({...film.recipe(.37), 'lutSha256': 'stale'}), isFalse);
+    editor.selectFilter(ccd);
+    expect(editor.current.filter, ccd.recipe(.6));
+    editor.setFilterStrength(ccd, 82);
+    editor.selectFilter(instant);
+    expect(editor.current.filter, instant.recipe(.7));
+    editor.setFilterStrength(instant, -1);
+    expect(editor.current.filter, instant.recipe(0));
+    editor.setFilterStrength(instant, 105);
+    expect(editor.current.filter, instant.recipe(1));
+    editor.selectFilter(EditorFilterCatalog.original);
+    expect(editor.current.filter['strength'], 0);
+    expect(editor.current.crop, start.crop);
+    expect(editor.current.exposure, start.exposure);
+    editor.selectFilter(film);
+    expect(editor.current.filter, film.recipe(.3701));
+    editor.selectFilter(ccd);
+    expect(editor.current.filter, ccd.recipe(.82));
+    editor.update(editor.current.copy(crop: const Rect.fromLTWH(0, 0, .5, .5)));
+    expect(editor.current.filter, ccd.recipe(.82));
+    editor.restoreEntry();
+    expect(editor.current.same(start), isTrue);
+    editor.restoreOriginal();
+    expect(editor.current.same(EditRecipe()), isTrue);
+    editor.dispose();
+  });
+
+  testWidgets(
+      'short landscape editor saves the last slider value before preview',
+      (tester) async {
+    tester.view.physicalSize = const Size(568, 320);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('guangji/camera');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final requests = <Map<String, dynamic>>[];
+    late SavedWork work;
+    late Directory renders;
+    await tester.runAsync(() async {
+      work = await photo('editor-filters');
+      renders = await Directory(p.join(temp.path, 'renders')).create();
+    });
+    messenger.setMockMethodCallHandler(paths, (_) async => cache.path);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getRenderCapabilities') {
+        return {
+          'supported': true,
+          'version': 2,
+          'cropSpace': 'normalized_oriented'
+        };
+      }
+      if (call.method != 'renderPhoto') return null;
+      final args = Map<String, dynamic>.from(call.arguments as Map);
+      if (args['preview'] == true)
+        throw PlatformException(code: 'TEMPORARY_FAILURE');
+      requests.add(args);
+      // The fixture is only a stand-in for the native JPEG at this boundary.
+      final out = File(p.join(renders.path, '${args['renderId']}.jpg'));
+      out.writeAsBytesSync(source.readAsBytesSync());
+      return {
+        ...args,
+        'success': true,
+        'version': 1,
+        'originalPath': args['inputPath'],
+        'renderedPath': out.path,
+        'lutSha256': (args['recipe'] as Map)['lutSha256'],
+        'width': 10,
+        'height': 10
+      };
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(paths, null);
+    });
+    await openEditor(tester, work);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('重试预览'), findsOneWidget);
+    expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '保存成片'))
+            .onPressed,
+        isNull);
+    final tool = find.text('滤镜');
+    await tester.ensureVisible(tool);
+    await tester.tap(tool);
+    await tester.pump();
+    final slider = find.byKey(const ValueKey('editor-filter-strength'));
+    Future<void> choose(String id) async {
+      final choice = find.byKey(ValueKey('editor-filter-$id'));
+      await tester.ensureVisible(choice);
+      await tester.tap(choice);
+      await tester.pump();
+    }
+
+    await choose('film');
+    tester.widget<Slider>(slider).onChanged!(37);
+    await tester.pump();
+    await choose('instant');
+    tester.widget<Slider>(slider).onChanged!(25);
+    await tester.pump();
+    await choose('original');
+    expect(slider, findsNothing);
+    await choose('film');
+    expect(tester.widget<Slider>(slider).value, 37);
+    await choose('ccd');
+    tester.widget<Slider>(slider).onChanged!(82);
+    await tester.pump();
+    await tester.tap(find.text('保存成片'));
+    await settle(tester);
+    expect(find.byType(PhotoEditorPage), findsNothing);
+    expect(requests.single['inputPath'], work.path);
+    expect(requests.single['filterId'], 'ccd');
+    expect(requests.single['strength'], .82);
+    final stored = await disk(tester, () => store.loadEditSession(work));
+    expect(stored.committedRecipe!.filter['strength'], .82);
+    expect(stored.captureRecipe!['strength'], .8157);
+    expect(stored.draft, isNull);
+    // Let the save confirmation clear before tapping the bottom toolbar again.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await openEditor(tester, work);
+    await tester.ensureVisible(tool);
+    await tester.pumpAndSettle();
+    await tester.tap(tool);
+    await tester.pump();
+    expect(slider, findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((text) => text.data)
+            .join(' | '));
+    expect(tester.widget<Slider>(slider).value, 82);
+    await choose('instant');
+    tester.widget<Slider>(slider).onChanged!(25);
+    await tester.pump();
+    await choose('original');
+    await tester.tap(find.text('保存成片'));
+    await settle(tester);
+    expect(requests, hasLength(2));
+    expect(requests.last['inputPath'], work.path);
+    expect(requests.last['filterId'], 'original');
+    expect(requests.last['strength'], 0);
+    expect(tester.takeException(), isNull);
+    await close(tester);
+  });
+
+  testWidgets('late previews cannot replace latest filter or survive page exit',
+      (tester) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('guangji/camera');
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final pending = <String, Completer<void>>{};
+    final outputs = <String, String>{};
+    late SavedWork work;
+    await tester.runAsync(() async => work = await photo('late-preview'));
+    messenger.setMockMethodCallHandler(paths, (_) async => cache.path);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getRenderCapabilities') {
+        return {
+          'supported': true,
+          'version': 2,
+          'cropSpace': 'normalized_oriented'
+        };
+      }
+      if (call.method != 'renderPhoto') return null;
+      final args = Map<String, dynamic>.from(call.arguments as Map);
+      expect(args['preview'], isTrue);
+      final id = args['filterId'] as String;
+      final gate = pending[id] = Completer<void>();
+      await gate.future;
+      final path = p.join(cache.path, 'edit_preview_${outputs.length}.jpg');
+      File(path).writeAsBytesSync(source.readAsBytesSync());
+      outputs[id] = path;
+      return {
+        ...args,
+        'success': true,
+        'version': 1,
+        'originalPath': work.path,
+        'renderedPath': path,
+        'lutSha256': (args['recipe'] as Map)['lutSha256']
+      };
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      messenger.setMockMethodCallHandler(paths, null);
+    });
+    await openEditor(tester, work);
+    await tester.tap(find.text('滤镜'));
+    await tester.pump();
+    Future<void> choose(String id) async {
+      await tester.tap(find.byKey(ValueKey('editor-filter-$id')));
+      await tester.pump(const Duration(milliseconds: 400));
+      await settle(tester);
+      expect(pending[id], isNotNull);
+    }
+
+    await tester.pump(const Duration(milliseconds: 400));
+    await settle(tester);
+    expect(pending.containsKey('ccd'), isTrue);
+    await choose('film');
+    pending['film']!.complete();
+    await settle(tester);
+    expect(find.text('正式算法降采样预览'), findsOneWidget);
+    Iterable<String> visibleFiles() => tester
+        .widgetList<Image>(find.byType(Image))
+        .map((image) => image.image)
+        .whereType<FileImage>()
+        .map((provider) => provider.file.path);
+    expect(visibleFiles(), contains(outputs['film']));
+    pending['ccd']!.complete();
+    await settle(tester);
+    expect(visibleFiles(), contains(outputs['film']));
+    expect(await disk(tester, File(outputs['ccd']!).exists), isFalse);
+    await choose('instant');
+    await close(tester);
+    pending['instant']!.complete();
+    await settle(tester);
+    expect(await disk(tester, File(outputs['instant']!).exists), isFalse);
+    expect(tester.takeException(), isNull);
+  });
 
   test(
       'normalized color boundaries, tool retention, neutral reset and entry/original restore are distinct',
@@ -316,6 +564,25 @@ void main() {
     expect(loaded.committedRecipe!.exposure, .1);
     expect(loaded.captureRecipe!['id'], 'ccd');
   });
+  test('old draft without a filter keeps crop and adjustments on reload',
+      () async {
+    final work = await photo('legacy-draft');
+    final session = await store.loadEditSession(work);
+    const crop = Rect.fromLTWH(.125, .25, .5, .5);
+    await store.saveEditDraft(work,
+        draft(work, session, session.initial.copy(crop: crop, exposure: .25)));
+    final file =
+        File(p.join(root.path, 'edit_drafts', '${hex(work.requestId)}.json'));
+    final record = jsonDecode(await file.readAsString()) as Map;
+    (record['draft']['recipe'] as Map).remove('filter');
+    await file.writeAsString(jsonEncode(record));
+    final restored = await WorkStore(() async => root).loadEditSession(work);
+    expect(restored.warning, isNull);
+    expect(restored.initial.crop, crop);
+    expect(restored.initial.exposure, .25);
+    expect(restored.initial.filter['id'], 'original');
+    expect(restored.captureRecipe!['id'], 'ccd');
+  });
   test(
       'discard tombstone wins over stale backup and corrupt draft never affects the photo',
       () async {
@@ -407,6 +674,15 @@ void main() {
             .widget<Slider>(find.byKey(const ValueKey('edit-exposure')))
             .value,
         .6);
+    await tester.ensureVisible(find.text('滤镜'));
+    await tester.tap(find.text('滤镜'));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('editor-filter-film')));
+    await tester.pump();
+    tester
+        .widget<Slider>(find.byKey(const ValueKey('editor-filter-strength')))
+        .onChanged!(37);
+    await tester.pump();
     await tester.tap(find.text('保存草稿'));
     await settle(tester);
     expect(find.byType(PhotoEditorPage), findsNothing);
@@ -417,6 +693,11 @@ void main() {
             .exposure,
         .6);
     expect((await disk(tester, store.load)).length, 1);
+    final recovered = await disk(
+        tester, () => WorkStore(() async => root).loadEditSession(work));
+    expect(recovered.initial.filter['id'], 'film');
+    expect(recovered.initial.filter['strength'], .37);
+    expect(recovered.captureRecipe!['id'], 'ccd');
     expect(nativeRenders, 0);
     expect(find.byType(WorkReviewPage), findsOneWidget);
     expect(tester.takeException(), isNull);

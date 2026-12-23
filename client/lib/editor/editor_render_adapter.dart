@@ -31,6 +31,29 @@ class EditorRenderAdapter {
     };
   }
 
+  static bool matchesRecipe(Map<String, dynamic> result,
+      Map<String, dynamic> request, EditRecipe recipe) {
+    bool matchesNumber(Object? actual, Object? expected) =>
+        actual is num &&
+        actual.isFinite &&
+        expected is num &&
+        (actual - expected).abs() <= 0.00001;
+
+    final crop = result['crop'];
+    final expectedCrop = request['crop'] as Map;
+    return result['filterId'] == request['filterId'] &&
+        (recipe.filter['version'] == null ||
+            result['version'] == recipe.filter['version']) &&
+        (recipe.filter['lutSha256'] == null ||
+            result['lutSha256'] == recipe.filter['lutSha256']) &&
+        ['strength', 'exposureEv', 'contrast', 'saturation', 'warmth']
+            .every((key) => matchesNumber(result[key], request[key])) &&
+        result['cropSpace'] == request['cropSpace'] &&
+        crop is Map &&
+        ['x', 'y', 'w', 'h']
+            .every((key) => matchesNumber(crop[key], expectedCrop[key]));
+  }
+
   /// Approximate sRGB interaction preview only. Never used to create/export JPEG.
   List<double> previewMatrix(EditRecipe recipe) {
     final gain = math.pow(2, recipe.exposure * 2).toDouble();

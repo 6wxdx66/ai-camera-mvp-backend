@@ -70,7 +70,10 @@ class WorkIndex {
           }[filter],
       'strength': m['strength'] ?? recipe['strength'],
       'recipeVersion': m['recipeVersion'] ?? recipe['version'],
-      'lutSha256': recipe['lutSha256'] ?? m['renderLutSha256'],
+      'lutSha256': recipe['lutSha256'] ??
+          ((data['editing'] as Map?)?['committedRecipe'] == null
+              ? m['renderLutSha256']
+              : null),
       'renderStatus': m['renderStatus'] ?? 'unknown',
       'exportStatus': m['exportStatus'] ?? 'unknown',
       'originalExportStatus': m['originalExportStatus'] ?? 'unknown',

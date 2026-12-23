@@ -151,7 +151,7 @@ void main() {
   });
 
   test(
-      'three committed edits keep original bytes and only latest render state updates',
+      'successive filters always use original bytes and only latest render state updates',
       () async {
     final before = await File(work.path).readAsBytes();
     await store.exportSelection(work, WorkExportChoice.original);
@@ -167,6 +167,7 @@ void main() {
         };
       }
       final args = Map<String, dynamic>.from(call.arguments as Map);
+      expect(p.normalize(args['inputPath'] as String), p.normalize(work.path));
       final output =
           await fixture.copy(p.join(renders.path, "${args['renderId']}.jpg"));
       return {
@@ -183,10 +184,21 @@ void main() {
     entered = Completer<void>();
     final oldExport = store.exportSelection(work, WorkExportChoice.rendered);
     await entered!.future;
-    for (var i = 1; i <= 3; i++) {
-      work = await store.commitEdit(work, EditRecipe(exposure: i / 4));
+    final priorCaptureRecipe = work.metadata!['filterRecipe'];
+    final outputs = <String>{};
+    for (final (id, strength) in [
+      ('film', .37),
+      ('ccd', .82),
+      ('instant', .25),
+      ('instant', 0.0),
+      ('original', 0.0)
+    ]) {
+      work = await store.commitEdit(work,
+          EditRecipe(filter: {'id': id, 'version': 1, 'strength': strength}));
+      expect(outputs.add(work.metadata!['renderedPath'] as String), isTrue);
       expect(await File(work.path).readAsBytes(), before);
       expect(work.metadata!['originalExportUri'], originalUri);
+      expect(work.metadata!['filterRecipe'], priorCaptureRecipe);
     }
     gate!.complete();
     await oldExport;
@@ -196,7 +208,11 @@ void main() {
     expect(writes, 3);
     expect(gallery[p.normalize(work.metadata!['renderedPath'] as String)],
         isNotNull);
-    final reloaded = (await WorkStore(() async => root).load()).single;
+    final restoredStore = WorkStore(() async => root);
+    final reloaded = (await restoredStore.load()).single;
+    expect(
+        (await restoredStore.loadEditSession(reloaded)).committedRecipe!.filter,
+        {'id': 'original', 'version': 1, 'strength': 0.0});
     expect(await File(reloaded.path).readAsBytes(), before);
     expect(reloaded.metadata!['originalExportUri'], originalUri);
   });

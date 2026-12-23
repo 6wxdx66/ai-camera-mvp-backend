@@ -72,7 +72,9 @@ class EditRecipe {
         exposure: (data['exposure'] as num).toDouble(),
         contrast: (data['contrast'] as num).toDouble(),
         saturation: (data['saturation'] as num).toDouble(),
-        filter: Map<String, dynamic>.from(data['filter'] as Map));
+        filter: data['filter'] is Map
+            ? Map<String, dynamic>.from(data['filter'] as Map)
+            : null);
   }
   bool same(EditRecipe other) =>
       jsonEncode(toJson()) == jsonEncode(other.toJson());
@@ -132,8 +134,9 @@ class EditSession {
   final EditRecipe? committedRecipe;
   final EditDraft? draft;
   final String? warning;
-  EditRecipe get initial =>
-      draft?.recipe ?? committedRecipe ?? EditRecipe(filter: captureRecipe);
+  EditRecipe get savedRecipe =>
+      committedRecipe ?? EditRecipe(filter: captureRecipe);
+  EditRecipe get initial => draft?.recipe ?? savedRecipe;
 }
 
 enum CropCorner { topLeft, topRight, bottomLeft, bottomRight }
