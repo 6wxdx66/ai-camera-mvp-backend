@@ -26,6 +26,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.guangji.photoguide.render.FilterCatalog
 import com.guangji.photoguide.render.FilterPreviewEffect
 import com.guangji.photoguide.render.FilterRecipe
+import com.guangji.photoguide.vision.VisionRuntime
 import android.util.Rational
 import java.io.File
 import java.util.UUID
@@ -66,6 +67,7 @@ class CameraController(
     private var currentConfig = CameraStartConfig()
     private var currentRecipe: FilterRecipe = FilterCatalog.recipeFor(FilterCatalog.ORIGINAL)
     private var previewEffect: FilterPreviewEffect? = null
+    @Volatile private var visionRuntime: VisionRuntime? = null
     private var effectsDisabled = false
     private var cancelLayoutWait: (() -> Unit)? = null
     private var publicStartConfig: CameraStartConfig? = null
@@ -76,6 +78,9 @@ class CameraController(
         })
     }
     fun lastFilterRecipe(): FilterRecipe = currentRecipe
+    /** 订阅恢复快照；主线程调用。 */
+    fun visionSnapshot(): List<Map<String, Any?>> =
+        visionRuntime?.snapshotEvents() ?: emptyList()
     private var resolvedRotation: Int = Surface.ROTATION_0
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -212,7 +217,15 @@ class CameraController(
                     .setTargetRotation(rotation).build()
                 val executor = Executors.newSingleThreadExecutor()
                 analysisExecutor = executor
-                analysis.setAnalyzer(executor, FrameAnalyzer { event -> onFrame(event) })
+                analysis.setAnalyzer(
+                    executor,
+                    FrameAnalyzer(
+                        intervalMs = 500L,
+                        onFrame = { event -> onFrame(event) },
+                        visionIntervalMs = 150L,
+                        onVisionFrame = { image -> visionRuntime?.onImage(image) },
+                    ),
+                )
                 val viewport = ViewPort.Builder(Rational(view.width, view.height), rotation).build()
                 val bindingStartedAt=System.nanoTime()
                 val frames = PreviewFrameGate(generation, !effectsDisabled)
@@ -278,7 +291,17 @@ class CameraController(
                 imageAnalysis = analysis
                 currentConfig = config
                 resolvedRotation = rotation
-                sessionId = UUID.randomUUID().toString()
+                val newSessionId = UUID.randomUUID().toString()
+                sessionId = newSessionId
+                visionRuntime?.stop()
+                visionRuntime = VisionRuntime(
+                    sessionId = newSessionId,
+                    lens = config.lens,
+                    aspectRatio = config.aspectRatio,
+                    previewView = view,
+                    zoomProvider = { camera?.cameraInfo?.zoomState?.value?.zoomRatio },
+                    onEvent = { event -> onFrame(event) },
+                ).also { it.start() }
                 record("PREVIEW_BOUND", "awaiting real output; lens=${config.lens} ratio=${config.aspectRatio}")
                 val observer = Observer<PreviewView.StreamState> { state ->
                     if (generation == startGeneration) {
@@ -521,6 +544,8 @@ class CameraController(
         observedView = null
         val completion = pendingStart
         pendingStart = null
+        visionRuntime?.stop()
+        visionRuntime = null
         provider?.unbindAll()
         imageAnalysis?.clearAnalyzer()
         analysisExecutor?.shutdown()
