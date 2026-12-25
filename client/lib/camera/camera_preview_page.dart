@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
+import '../vision/vision_diagnostics_panel.dart';
+import '../vision/vision_session_controller.dart';
 import '../works/work_store.dart';
 import '../works/work_gallery_page.dart';
 import '../works/work_thumbnail.dart';
@@ -51,6 +53,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   int _viewEpoch = 0;
   int _cameraGeneration = 0;
   final _controls = CameraControls();
+  final _vision = VisionSessionController();
+  bool _visionOpen = false;
   bool _controlsBusy = false;
   String? _expandedControl;
   bool _filtersOpen = false;
@@ -74,6 +78,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     super.didChangeDependencies();
     final next = MediaQuery.orientationOf(context);
     if (_orientation != null && _orientation != next) {
+      _vision.stop();
       _clearFocus();
       _calibrationTaps.clear();
       _rebindPending = true;
@@ -98,6 +103,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     _rebindPending = false;
     _rebinding = true;
     ++_cameraGeneration;
+    _vision.stop();
     await _filters.flush();
     _calibrationTaps.clear();
     setState(() {
@@ -106,8 +112,6 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _started = false;
       if (ratio != null) _controls.aspectRatio = ratio;
     });
-    await _eventSubscription?.cancel();
-    _eventSubscription = null;
     try {
       await CameraBridge.stop();
       await WidgetsBinding.instance.endOfFrame;
@@ -229,7 +233,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   int _recentGeneration = 0;
   WorkStore get _store => widget.workStore ?? WorkStore.instance;
 
-  StreamSubscription<Map<String, dynamic>>? _eventSubscription;
+  StreamSubscription<Object?>? _eventSubscription;
+
+  Future<void> _cancelCameraEvents() async {
+    final subscription = _eventSubscription;
+    _eventSubscription = null;
+    await subscription?.cancel();
+  }
 
   @override
   void initState() {
@@ -278,6 +288,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _background = true;
       _filters.cancelComparison();
       ++_cameraGeneration;
+      _vision.stop();
       if (_filters.selectedId != 'original')
         _savedFilter = Map.of(_filters.accepted);
       setState(() {
@@ -285,8 +296,6 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         _starting = true;
       });
       _lifecycleStop = _lifecycleStop.then((_) async {
-        await _eventSubscription?.cancel();
-        _eventSubscription = null;
         await CameraBridge.stop();
       }).catchError((Object error) {
         if (mounted) setState(() => _error = '相机暂停失败，请重试');
@@ -348,14 +357,20 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     final generation = ++_cameraGeneration;
     _beginWait('正在打开相机');
     _started = true;
+    _vision.beginBinding();
     setState(() {
       _starting = true;
       _error = null;
     });
     try {
-      await _eventSubscription?.cancel();
-      _eventSubscription = null;
-      if (!mounted || generation != _cameraGeneration || _inAnalysis) return;
+      _eventSubscription ??= CameraBridge.events.listen((event) {
+        if (!mounted || _background || _inAnalysis || !_started) return;
+        _dispatchCameraEvent(event);
+      }, onError: (Object error) {
+        if (mounted && !_background && !_inAnalysis) {
+          _vision.recordChannelError();
+        }
+      });
       final capabilities = await CameraBridge.start(
           lens: _controls.lens, aspectRatio: _controls.aspectRatio);
       if (!mounted || generation != _cameraGeneration) return;
@@ -363,6 +378,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         throw StateError('未收到预览首帧确认');
       }
       _controls.reset(capabilities);
+      _vision.confirmSession(capabilities['sessionId']);
       if (capabilities['filterPreviewUnavailable'] == true) {
         if (_filters.selectedId != 'original')
           _savedFilter = Map.of(_filters.accepted);
@@ -387,46 +403,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       setState(() {
         _starting = false;
       });
-      _eventSubscription = CameraBridge.events.listen((event) {
-        if (!mounted || generation != _cameraGeneration) return;
-        if (event['previewRecovering'] == true) {
-          if (event['sessionId'] != null &&
-              event['sessionId'] != _controls.capabilities['sessionId']) return;
-          _filters.cancelComparison();
-          setState(() => _starting = true);
-          _beginWait('正在恢复相机预览');
-          return;
-        }
-        if (event['filterPreviewUnavailable'] != true &&
-            event['previewRecovered'] != true) return;
-        if (event['previousSessionId'] != null &&
-            event['previousSessionId'] != _controls.capabilities['sessionId'])
-          return;
-        setState(() {
-          _clearFocus();
-          _calibrationTaps.clear();
-          final capabilities = event['capabilities'];
-          if (capabilities is Map) {
-            _controls.reset(Map<String, dynamic>.from(capabilities));
-          }
-          if (event['cameraRecovered'] == false) {
-            _started = false;
-            _error = '原色预览恢复失败，请重试启动相机';
-          }
-          _starting = false;
-        });
-        _endWait();
-        if (event['filterPreviewUnavailable'] == true) {
-          if (_filters.selectedId != 'original')
-            _savedFilter = Map.of(_filters.accepted);
-          setState(() => _filterFallback = true);
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('实时滤镜不可用，已尝试恢复原色预览')));
-        }
-        _loadFilterChoices();
-      });
     } catch (error) {
       if (!mounted || generation != _cameraGeneration) return;
+      _vision.stop();
       setState(() {
         _started = false;
         _starting = false;
@@ -440,6 +419,51 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         _drainRebind();
       }
     }
+  }
+
+  void _dispatchCameraEvent(Object? message) {
+    if (_vision.dispatch(message) || message is! Map) return;
+    final currentSession = _controls.capabilities['sessionId'];
+    if (message['previewRecovering'] == true) {
+      if (message['sessionId'] != null &&
+          message['sessionId'] != currentSession) return;
+      _vision.beginBinding();
+      _filters.cancelComparison();
+      setState(() => _starting = true);
+      _beginWait('正在恢复相机预览');
+      return;
+    }
+    if (message['filterPreviewUnavailable'] != true &&
+        message['previewRecovered'] != true) return;
+    if (message['previousSessionId'] != null &&
+        message['previousSessionId'] != currentSession) return;
+    final capabilities = message['capabilities'];
+    if (message['cameraRecovered'] == false) {
+      _vision.stop();
+    } else if (capabilities is Map) {
+      _vision.confirmSession(capabilities['sessionId']);
+    }
+    setState(() {
+      _clearFocus();
+      _calibrationTaps.clear();
+      if (capabilities is Map) {
+        _controls.reset(Map<String, dynamic>.from(capabilities));
+      }
+      if (message['cameraRecovered'] == false) {
+        _started = false;
+        _error = '原色预览恢复失败，请重试启动相机';
+      }
+      _starting = false;
+    });
+    _endWait();
+    if (message['filterPreviewUnavailable'] == true) {
+      if (_filters.selectedId != 'original')
+        _savedFilter = Map.of(_filters.accepted);
+      setState(() => _filterFallback = true);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('实时滤镜不可用，已尝试恢复原色预览')));
+    }
+    _loadFilterChoices();
   }
 
   Future<void> _capture() async {
@@ -514,17 +538,26 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   }
 
   Future<void> _changeControls(Future<void> Function() action,
-      {bool switching = false}) async {
+      {bool switching = false,
+      Map<String, dynamic>? Function()? zoomAcknowledgement}) async {
     if (_controlsBusy || _capturing || _starting) return;
     setState(() {
       _clearFocus();
       if (switching) _calibrationTaps.clear();
       _controlsBusy = true;
     });
-    if (switching) _beginWait('正在切换镜头');
+    final generation = _cameraGeneration;
+    final previousSession = _controls.capabilities['sessionId'];
+    if (switching) {
+      _vision.beginBinding();
+      _beginWait('正在切换镜头');
+    }
+    if (zoomAcknowledgement != null) _vision.beginGeometryChange();
+    var applied = false;
     try {
       if (switching) await _filters.flush();
       await action();
+      applied = true;
       if (switching) {
         await _loadFilterChoices();
         await _filters.restore();
@@ -534,6 +567,25 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('相机控件操作失败：$error')));
     } finally {
+      if (mounted && generation == _cameraGeneration) {
+        if (switching) {
+          final id = _controls.capabilities['sessionId'];
+          // A failed switch can still have rebound the original lens.
+          if (id == previousSession) {
+            _vision.stop();
+          } else {
+            _vision.confirmSession(id);
+          }
+        }
+        if (zoomAcknowledgement != null) {
+          final ack = zoomAcknowledgement();
+          final floor = ack?['visionGeometryFloor'];
+          _vision.finishGeometryChange(
+            applied: applied && ack?['visionZoomChanged'] != false,
+            nativeFloor: floor is int ? floor : null,
+          );
+        }
+      }
       if (switching) _endWait();
       if (mounted) setState(() => _controlsBusy = false);
       _drainRebind();
@@ -570,6 +622,16 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         _expandedControl = _expandedControl == name ? null : name;
       });
 
+  Future<void> _changeZoom(double value) {
+    Map<String, dynamic>? ack;
+    return _changeControls(
+      () => _controls.apply(
+          newZoom: value, onAcknowledged: (value) => ack = value),
+      zoomAcknowledgement:
+          (value - _controls.zoom).abs() > 0.000001 ? () => ack : null,
+    );
+  }
+
   Widget _slider() {
     final zoom = _expandedControl == 'zoom';
     return Material(
@@ -587,9 +649,10 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                       ? _controls.maxZoom <= _controls.minZoom
                       : _controls.maxExposure <= _controls.minExposure)
               ? null
-              : (value) => _changeControls(() => zoom
-                  ? _controls.apply(newZoom: value)
-                  : _controls.apply(newExposure: value.round())),
+              : zoom
+                  ? _changeZoom
+                  : (value) => _changeControls(
+                      () => _controls.apply(newExposure: value.round())),
         ));
   }
 
@@ -602,7 +665,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     _focusTimer?.cancel();
     _waitTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    _eventSubscription?.cancel();
+    unawaited(_cancelCameraEvents());
+    _vision.dispose();
     unawaited(CameraBridge.stop().catchError((Object _) {}));
     super.dispose();
   }
@@ -622,8 +686,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       await _filters.flush();
       if (!mounted) return;
       ++_cameraGeneration;
-      await _eventSubscription?.cancel();
-      _eventSubscription = null;
+      _vision.stop();
+      await _cancelCameraEvents();
       await CameraBridge.stop();
     } catch (error) {
       if (mounted) {
@@ -804,6 +868,34 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                   tooltip: '复制点按坐标',
                   onPressed: _copyTaps,
                   child: const Icon(Icons.content_copy))),
+        if (kDebugMode)
+          Positioned(
+              top: 8,
+              left: 68,
+              child: _compactButton(
+                  tooltip: 'AI视觉诊断',
+                  onPressed: () => setState(() => _visionOpen = !_visionOpen),
+                  child: const Icon(Icons.monitor_heart_outlined))),
+        if (kDebugMode && _visionOpen)
+          Positioned.fill(
+            top: 58,
+            bottom: 202,
+            left: 73,
+            right: 73,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints:
+                    const BoxConstraints(maxWidth: 330, maxHeight: 250),
+                child: VisionDiagnosticsPanel(
+                  controller: _vision,
+                  onClose: () => setState(() => _visionOpen = false),
+                  lens: _controls.lens,
+                  aspectRatio: _controls.aspectRatio,
+                ),
+              ),
+            ),
+          ),
         Positioned(
             top: 8,
             left: 12,

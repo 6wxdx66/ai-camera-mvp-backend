@@ -50,6 +50,8 @@ void main() {
   var stops = 0;
   var listens = 0;
   var cancels = 0;
+  var viewCreates = 0;
+  var expectedLens = 'back';
   Completer<Map<String, dynamic>>? captureGate;
   Completer<Map<String, dynamic>>? startGate;
   Map<String, dynamic> nativeRecipe = {};
@@ -63,7 +65,8 @@ void main() {
     nativeRecipe = Map.of(cameraFilters.first.recipe);
     focusCalls.clear();
     failStart = false;
-    starts = stops = listens = cancels = 0;
+    starts = stops = listens = cancels = viewCreates = 0;
+    expectedLens = 'back';
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(permission, (call) async {
@@ -72,7 +75,10 @@ void main() {
     });
     messenger.setMockMethodCallHandler(SystemChannels.platform_views,
         (call) async {
-      if (call.method == 'create') return 1;
+      if (call.method == 'create') {
+        viewCreates++;
+        return 1;
+      }
       if (call.method == 'resize')
         return {
           'width': call.arguments['width'],
@@ -103,12 +109,13 @@ void main() {
       }
       if (call.method == 'start') {
         starts++;
-        expectSync((call.arguments as Map)['lens'], 'back');
+        expectSync((call.arguments as Map)['lens'], expectedLens);
         if (failStart) throw PlatformException(code: 'CAMERA_START_FAILED');
         if (startGate != null) return startGate!.future;
         return {
           'sessionId': 'test-$starts',
           'previewFirstFrame': true,
+          'maxZoom': 4.0,
           'filterPreviewUnavailable': fallback
         };
       }
@@ -135,6 +142,158 @@ void main() {
     });
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+  void sendCameraEvent(WidgetTester tester, Object? event) {
+    tester.binding.channelBuffers.push('guangji/camera/events',
+        const StandardMethodCodec().encodeSuccessEnvelope(event), (_) {});
+  }
+
+  final visionWire = jsonDecode(
+          File('test/fixtures/w05_b1_native_events.json').readAsStringSync())
+      as List;
+  Map<String, Object?> visionEvent(int index, String session, int sequence,
+          {int? geometry, int? frame}) =>
+      {
+        ...Map<String, Object?>.from(visionWire[index] as Map),
+        'sessionId': session,
+        'eventSeq': sequence,
+        if (geometry != null) 'geometryId': geometry,
+        if (frame != null) 'frameId': frame,
+      };
+
+  testWidgets(
+      'early vision handshake and private debug clipboard use a single camera subscription',
+      (tester) async {
+    granted = true;
+    startGate = Completer();
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData')
+        copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 16; i++) {
+      await tester.pump();
+    }
+    expect(listens, 1);
+    expect(find.text('AI视觉诊断'), findsNothing);
+    sendCameraEvent(tester, visionEvent(0, 'live', 1));
+    await tester.pump();
+    sendCameraEvent(tester, visionEvent(1, 'live', 2));
+    await tester.pump();
+    sendCameraEvent(tester,
+        visionEvent(4, 'live', 3)..['imagePath'] = '/private/secret.jpg');
+    await tester.pump();
+    startGate!.complete({'sessionId': 'live', 'previewFirstFrame': true});
+    for (var i = 0; i < 12; i++) {
+      await tester.pump();
+    }
+    final initialViews = viewCreates;
+    await tester.tap(find.byTooltip('AI视觉诊断'));
+    await tester.pump();
+    expect(find.textContaining('部分识别'), findsOneWidget);
+    expect(find.textContaining('人数 1 · 有效点 2'), findsOneWidget);
+    final copy = find.text('复制视觉诊断');
+    await tester.scrollUntilVisible(copy, 40);
+    await tester.tap(copy);
+    await tester.pump();
+    final json = jsonDecode(copied!) as Map;
+    expect(json['sessionId'], 'live');
+    expect(json['geometry']['geometryId'], json['currentResult']['geometryId']);
+    expect(json['currentResult']['frameId'], 3);
+    expect(json['currentResult']['subjects'].first['boxSource'], 'poseDerived');
+    expect(copied, isNot(contains('secret.jpg')));
+    await tester.tap(find.byTooltip('关闭视觉诊断'));
+    await tester.pump();
+    expect(find.text('复制视觉诊断'), findsNothing);
+    sendCameraEvent(tester, {'type': 'vision.result', 'version': 1});
+    await tester.pump();
+    sendCameraEvent(tester, visionEvent(6, 'live', 4, frame: 4));
+    await tester.pump();
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    expect(viewCreates, initialViews);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 2));
+    expect(cancels, 1);
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('lens, zoom and native recovery clear the old visual result',
+      (tester) async {
+    granted = true;
+    Future<void> settle() async {
+      for (var i = 0; i < 15; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    Future<void> send(Object event) async {
+      sendCameraEvent(tester, event);
+      await tester.pump();
+    }
+
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    await settle();
+    await tester.tap(find.byTooltip('AI视觉诊断'));
+    await tester.pump();
+    await send(visionEvent(0, 'test-1', 1));
+    await send(visionEvent(1, 'test-1', 2));
+    await send(visionEvent(4, 'test-1', 3));
+    expect(find.textContaining('人数 1'), findsOneWidget);
+    expectedLens = 'front';
+    await tester.tap(find.byTooltip('切换镜头').hitTestable());
+    await settle();
+    expect(starts, 2);
+    expect(listens, 1);
+    await send(visionEvent(4, 'test-1', 20, frame: 20));
+    expect(find.textContaining('人数 1'), findsNothing);
+    await send(visionEvent(0, 'test-2', 1));
+    await send(visionEvent(1, 'test-2', 2));
+    await send(visionEvent(4, 'test-2', 3));
+    expect(find.textContaining('人数 1'), findsOneWidget);
+    await tester.tap(find.text('1.0×').hitTestable());
+    await tester.pump();
+    tester.widget<Slider>(find.byType(Slider)).onChanged!(2);
+    await settle();
+    await send(visionEvent(4, 'test-2', 4, frame: 4));
+    expect(find.textContaining('等待有效几何'), findsOneWidget);
+    await send(visionEvent(1, 'test-2', 5, geometry: 2));
+    await send(visionEvent(4, 'test-2', 6, geometry: 2, frame: 5));
+    expect(find.textContaining('人数 1'), findsOneWidget);
+
+    await send({'previewRecovering': true, 'sessionId': 'test-2'});
+    expect(find.textContaining('人数 1'), findsNothing);
+    await send(visionEvent(0, 'recovered', 1));
+    await send(visionEvent(1, 'recovered', 2));
+    await send({
+      'previewRecovered': true,
+      'filterPreviewUnavailable': true,
+      'cameraRecovered': true,
+      'previousSessionId': 'test-2',
+      'capabilities': {'sessionId': 'recovered'}
+    });
+    await send(visionEvent(2, 'recovered', 3));
+    expect(find.textContaining('分析成功，无人'), findsOneWidget);
+    expect(find.text('重试实时滤镜'), findsOneWidget);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    expect(starts, 2);
+    expect(viewCreates, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   testWidgets(
       'long press previews original, never focuses, and restores precise shutter recipe',
       (tester) async {
@@ -783,7 +942,8 @@ void main() {
       await tester.pump();
     }
     expect(starts, 2);
-    expect(listens, 1);
+    expect(
+        listens, 1); // The failed start and its retry share one subscription.
     expect(find.textContaining('已就绪'), findsNothing);
     expect(
         tester

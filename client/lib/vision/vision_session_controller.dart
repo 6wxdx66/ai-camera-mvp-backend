@@ -1,0 +1,402 @@
+import 'dart:async';
+import 'dart:collection';
+
+import 'package:flutter/foundation.dart';
+
+import 'vision_event.dart';
+import 'vision_event_parser.dart';
+
+enum VisionResultPhase { waiting, noPerson, person, partial, failed, expired }
+
+/// Processes one camera page's native stream independently of its widget tree.
+class VisionSessionController extends ChangeNotifier {
+  VisionSessionController({
+    this.resultLifetime = const Duration(milliseconds: 450),
+    Duration Function()? elapsed,
+  }) : _elapsed = elapsed ?? (Stopwatch()..start()).elapsedReader;
+
+  final Duration resultLifetime;
+  final Duration Function() _elapsed;
+  final _pending = Queue<(VisionEvent, Duration)>();
+  final _samples = Queue<(Duration, double)>();
+  Timer? _expiry;
+  String? _sessionId;
+  bool _binding = false;
+  int _lastSequence = -1;
+  int _lastResultFrame = -1;
+  int _geometryFloor = -1;
+  bool _changingGeometry = false;
+  VisionGeometryEvent? _previousGeometry;
+  VisionGeometryEvent? _candidateGeometry;
+  VisionStateEvent? _state;
+  VisionGeometryEvent? _geometry;
+  VisionResultEvent? _result;
+  VisionResultEvent? _firstSuccess;
+  int? _lastSuccessFrame;
+  VisionResultStatus? _lastStatus;
+  VisionState _model = VisionState.uninitialized;
+  VisionResultPhase _phase = VisionResultPhase.waiting;
+  String? _errorCode;
+  int _malformed = 0, _unsupported = 0, _stale = 0, _expired = 0, _failures = 0;
+
+  String? get sessionId => _sessionId;
+  VisionState get model => _model;
+  VisionGeometryEvent? get geometry => _geometry;
+  VisionResultEvent? get result => _result;
+  bool get firstInferenceSucceeded => _firstSuccess != null;
+  VisionResultPhase get phase => _phase;
+  VisionResultStatus? get lastStatus => _lastStatus;
+  String? get errorCode => _errorCode;
+  int? get personCount =>
+      _phase == VisionResultPhase.noPerson ? 0 : _result?.subjects?.length;
+  int? get validPointCount => _phase == VisionResultPhase.noPerson
+      ? 0
+      : _result?.subjects?.fold<int>(
+          0,
+          (sum, subject) =>
+              sum + subject.keypoints.where((p) => p.valid).length);
+  double? get lastInferenceMs => _samples.lastOrNull?.$2;
+  double? get averageInferenceMs {
+    final samples = _recentSamples;
+    if (samples.isEmpty) return null;
+    return samples.fold(0.0, (sum, sample) => sum + sample.$2) / samples.length;
+  }
+
+  double? get receivedHz {
+    final samples = _recentSamples;
+    if (samples.length < 2) return null;
+    final span = (samples.last.$1 - samples.first.$1).inMicroseconds;
+    return span <= 0 ? null : (samples.length - 1) * 1000000 / span;
+  }
+
+  List<(Duration, double)> get _recentSamples {
+    final cutoff = _elapsed() - const Duration(seconds: 3);
+    return _samples.where((sample) => sample.$1 >= cutoff).toList();
+  }
+
+  void beginBinding() {
+    _reset(VisionState.uninitialized);
+    _binding = true;
+    notifyListeners();
+  }
+
+  void confirmSession(Object? id) {
+    if (id is! String || id.isEmpty) {
+      stop();
+      return;
+    }
+    if (id == _sessionId && !_binding) return;
+    _sessionId = id;
+    _binding = false;
+    final events = _pending.toList();
+    _pending.clear();
+    for (final (event, received) in events) {
+      _accept(event, received);
+    }
+    notifyListeners();
+  }
+
+  void stop() {
+    _reset(VisionState.stopped);
+    notifyListeners();
+  }
+
+  void _reset(VisionState state) {
+    _clearResult();
+    _pending.clear();
+    _samples.clear();
+    _sessionId = null;
+    _binding = false;
+    _state = null;
+    _geometry = null;
+    _firstSuccess = null;
+    _lastSuccessFrame = null;
+    _errorCode = null;
+    _lastSequence = _lastResultFrame = _geometryFloor = -1;
+    _changingGeometry = false;
+    _previousGeometry = _candidateGeometry = null;
+    _model = state;
+  }
+
+  void beginGeometryChange() {
+    if (!_changingGeometry) _previousGeometry = _geometry;
+    _changingGeometry = true;
+    _geometry = null;
+    _clearResult();
+    notifyListeners();
+  }
+
+  void finishGeometryChange({required bool applied, int? nativeFloor}) {
+    if (!_changingGeometry) return;
+    final previous = _previousGeometry;
+    final candidate = _candidateGeometry;
+    _changingGeometry = false;
+    _previousGeometry = _candidateGeometry = null;
+    if (applied && previous != null) _geometryFloor = previous.geometryId;
+    if (nativeFloor != null) {
+      final minimum = applied ? nativeFloor : nativeFloor - 1;
+      if (minimum > _geometryFloor) _geometryFloor = minimum;
+    }
+    if (candidate != null && candidate.geometryId > _geometryFloor) {
+      _geometry = candidate;
+    } else if (!applied &&
+        previous != null &&
+        previous.geometryId > _geometryFloor) {
+      _geometry = previous;
+    }
+    notifyListeners();
+  }
+
+  /// Returns false only for legacy events so they can follow existing routing.
+  bool dispatch(Object? message) {
+    switch (parseVisionEvent(message)) {
+      case VisionIgnored(reason: VisionIgnoreReason.nonVisionEvent):
+        return false;
+      case VisionIgnored():
+        return true;
+      case VisionUnsupportedVersion():
+        _unsupported++;
+      case VisionMalformed():
+        _malformed++;
+      case VisionParsed(:final event):
+        final received = _elapsed();
+        if (_binding) {
+          _pending.addLast((event, received));
+          if (_pending.length > 64) _pending.removeFirst();
+          return true;
+        }
+        _accept(event, received);
+    }
+    notifyListeners();
+    return true;
+  }
+
+  void recordChannelError() {
+    _errorCode = 'VISION_CHANNEL_ERROR';
+    notifyListeners();
+  }
+
+  void _accept(VisionEvent event, Duration received) {
+    if (event.header.sessionId != _sessionId ||
+        event.header.eventSeq <= _lastSequence) {
+      _stale++;
+      return;
+    }
+    switch (event) {
+      case VisionStateEvent():
+        _state = event;
+        _model = event.state;
+        if (_model != VisionState.ready) {
+          _geometry = _previousGeometry = _candidateGeometry = null;
+          _firstSuccess = null;
+          _lastSuccessFrame = null;
+          _samples.clear();
+          _clearResult();
+        }
+        if (event.error != null) _errorCode = event.error!.code;
+      case VisionGeometryEvent():
+        final current = _geometry ?? _candidateGeometry ?? _previousGeometry;
+        if (_model != VisionState.ready ||
+            event.geometryId <= _geometryFloor ||
+            (current != null && event.geometryId < current.geometryId)) {
+          _stale++;
+          return;
+        }
+        if (_changingGeometry) {
+          _candidateGeometry = event;
+        } else {
+          if (event.geometryId != current?.geometryId) _clearResult();
+          _geometry = event;
+        }
+      case VisionResultEvent():
+        if (_model != VisionState.ready ||
+            event.geometryId != _geometry?.geometryId ||
+            event.frameId <= _lastResultFrame) {
+          _stale++;
+          return;
+        }
+        _acceptResult(event, received);
+    }
+    _lastSequence = event.header.eventSeq;
+  }
+
+  void _acceptResult(VisionResultEvent event, Duration received) {
+    final status = event.status;
+    if (status == VisionResultStatus.skipped) {
+      _lastStatus = status;
+      return;
+    }
+    if (status == VisionResultStatus.inferenceFailed) {
+      _lastResultFrame = event.frameId;
+      _clearResult(VisionResultPhase.failed);
+      _lastStatus = status;
+      _errorCode = event.error!.code;
+      _failures++;
+      return;
+    }
+    final age = Duration(
+        milliseconds: event.header.emittedAtMs - event.frameReceivedAtMs);
+    final remaining = resultLifetime - age - (_elapsed() - received);
+    _firstSuccess ??= event;
+    _samples.addLast((received, event.inferenceMs!));
+    if (_samples.length > 40) _samples.removeFirst();
+    if (remaining <= Duration.zero) {
+      _expired++;
+      // A successful empty frame also invalidates a previous person.
+      if (event.subjects!.isEmpty) {
+        _lastResultFrame = event.frameId;
+        _clearResult(VisionResultPhase.noPerson);
+        _lastStatus = status;
+      } else if (_result == null) {
+        _phase = VisionResultPhase.expired;
+      }
+      return;
+    }
+    _lastResultFrame = event.frameId;
+    _lastSuccessFrame = event.frameId;
+    _clearResult();
+    _result = event;
+    _lastStatus = status;
+    _phase = status == VisionResultStatus.partial
+        ? VisionResultPhase.partial
+        : event.subjects!.isEmpty
+            ? VisionResultPhase.noPerson
+            : VisionResultPhase.person;
+    _expiry = Timer(remaining, () {
+      _expired++;
+      _clearResult(VisionResultPhase.expired);
+      notifyListeners();
+    });
+  }
+
+  void _clearResult([VisionResultPhase phase = VisionResultPhase.waiting]) {
+    _expiry?.cancel();
+    _expiry = null;
+    _result = null;
+    _lastStatus = null;
+    _phase = phase;
+  }
+
+  Map<String, Object?> diagnostics() => {
+        'diagnosticVersion': 1,
+        'buildStage': 'W05.2',
+        'appVersion': const String.fromEnvironment('APP_VERSION',
+            defaultValue: 'unknown'),
+        'sessionId': _sessionId,
+        'modelState': model.name,
+        'resultPhase': phase.name,
+        'lastStatus': lastStatus?.name,
+        'personCount': personCount,
+        'validPointCount': validPointCount,
+        'lastValidFrameId': _lastSuccessFrame,
+        'state': _state == null ? null : _stateData(_state!),
+        'geometry': _geometry == null ? null : _geometryData(_geometry!),
+        'currentResult': _result == null ? null : _resultData(_result!),
+        'firstSuccessfulInference':
+            _firstSuccess == null ? null : _timing(_firstSuccess!),
+        'lastInferenceMs': lastInferenceMs,
+        'averageInferenceMs': averageInferenceMs,
+        'receivedSuccessHz': receivedHz,
+        'recentErrorCode': errorCode,
+        'counts': {
+          'malformed': _malformed,
+          'unsupportedVersion': _unsupported,
+          'staleOrOutOfOrder': _stale,
+          'expired': _expired,
+          'inferenceFailed': _failures,
+        },
+        'timeBasis': {
+          'native': 'Android elapsedRealtime milliseconds',
+          'receiveRate': 'Dart monotonic receipt, last 3 seconds',
+          'resultLifetimeMs': resultLifetime.inMilliseconds,
+          'channelDelayMs': null,
+          'previewFps': null,
+        },
+      };
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
+  }
+}
+
+extension on Stopwatch {
+  Duration Function() get elapsedReader => () => elapsed;
+}
+
+Map<String, Object?> _stateData(VisionStateEvent state) {
+  final caps = state.capabilities;
+  return {
+    'state': state.state.name,
+    'eventSeq': state.header.eventSeq,
+    'emittedAtMs': state.header.emittedAtMs,
+    if (caps != null)
+      'capabilities': {
+        'maxSubjects': caps.maxSubjects,
+        'poses': caps.poses,
+        'tracking': caps.tracking,
+        'keypointNames': caps.keypointNames,
+        'boxSources': caps.boxSources.map((s) => s.name).toList(),
+      },
+  };
+}
+
+List<num> _edges(VisionRect<num> box) =>
+    [box.left, box.top, box.right, box.bottom];
+
+Map<String, Object?> _geometryData(VisionGeometryEvent value) => {
+      'geometryId': value.geometryId,
+      'eventSeq': value.header.eventSeq,
+      'lens': value.lens.name,
+      'aspectRatio': switch (value.aspectRatio) {
+        VisionAspectRatio.fourThree => '4:3',
+        VisionAspectRatio.square => '1:1',
+        VisionAspectRatio.sixteenNine => '16:9',
+      },
+      'analysisSizePx': [
+        value.analysisSizePx.width,
+        value.analysisSizePx.height
+      ],
+      'analysisCropPx': _edges(value.analysisCropPx),
+      'rotationDegrees': value.rotationDegrees,
+      'space': 'upright_crop_normalized',
+      'previewMirrored': value.previewMirrored,
+      'previewSizePx': [value.previewSizePx.width, value.previewSizePx.height],
+      'contentRectPx': _edges(value.contentRectPx),
+      'toPreviewPx': value.toPreviewPx,
+    };
+
+Map<String, Object?> _timing(VisionResultEvent value) => {
+      'geometryId': value.geometryId,
+      'eventSeq': value.header.eventSeq,
+      'frameId': value.frameId,
+      'frameReceivedAtMs': value.frameReceivedAtMs,
+      'completedAtMs': value.completedAtMs,
+      'emittedAtMs': value.header.emittedAtMs,
+      'capturedAtMs': value.capturedAtMs,
+      'inferenceMs': value.inferenceMs,
+      'nativeReceiveToEmitMs':
+          value.header.emittedAtMs - value.frameReceivedAtMs,
+    };
+
+Map<String, Object?> _resultData(VisionResultEvent value) => {
+      ..._timing(value),
+      'status': value.status.name,
+      'subjects': value.subjects?.map((subject) {
+        final box = subject.box;
+        return {
+          if (box != null) 'box': _edges(box),
+          if (box != null) 'boxSource': subject.boxSource!.name,
+          'keypoints': subject.keypoints.map((point) {
+            final position = point.position;
+            return {
+              'name': point.name,
+              'valid': point.valid,
+              if (position != null) 'x': position.x,
+              if (position != null) 'y': position.y,
+            };
+          }).toList(),
+        };
+      }).toList(),
+    };

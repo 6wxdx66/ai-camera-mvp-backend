@@ -21,17 +21,22 @@ class CameraControls {
   }
 
   Future<void> apply(
-      {double? newZoom, int? newExposure, String? newFlash}) async {
+      {double? newZoom,
+      int? newExposure,
+      String? newFlash,
+      void Function(Map<String, dynamic>)? onAcknowledged}) async {
     if (busy) return;
     busy = true;
     try {
       final z = (newZoom ?? zoom).clamp(minZoom, maxZoom).toDouble();
       final e = (newExposure ?? exposure).clamp(minExposure, maxExposure);
       final f = hasFlash ? (newFlash ?? flash) : 'off';
-      await CameraBridge.setControls(zoom: z, exposure: e, flash: f);
+      final response =
+          await CameraBridge.setControls(zoom: z, exposure: e, flash: f);
       zoom = z;
       exposure = e;
       flash = f;
+      onAcknowledged?.call(response);
     } finally {
       busy = false;
     }

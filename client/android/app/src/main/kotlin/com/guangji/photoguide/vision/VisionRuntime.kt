@@ -164,6 +164,9 @@ class VisionRuntime(
         return events
     }
 
+    /** Main-thread watermark for a new zoom request on the same session. */
+    fun publishedGeometryId(): Int = geometryId
+
     /**
      * 由 FrameAnalyzer 在分析线程调用。必须在返回前完成位图复制，ImageProxy 随后由
      * FrameAnalyzer 的 finally 关闭；本类不持有 ImageProxy。

@@ -461,12 +461,12 @@ class CameraController(
             val control = activeCamera.cameraControl
             val info = activeCamera.cameraInfo
             val zoomState = info.zoomState.value
+            val zoomTarget = (args["zoom"] as? Number)?.toFloat()?.coerceIn(
+                zoomState?.minZoomRatio ?: 1f, zoomState?.maxZoomRatio ?: 1f,
+            )
+            val geometryFloor = visionRuntime?.publishedGeometryId()
 
-            (args["zoom"] as? Number)?.toFloat()?.let { requested ->
-                val min = zoomState?.minZoomRatio ?: 1f
-                val max = zoomState?.maxZoomRatio ?: 1f
-                control.setZoomRatio(requested.coerceIn(min, max))
-            }
+            zoomTarget?.let { control.setZoomRatio(it) }
             (args["exposure"] as? Number)?.toInt()?.let { requested ->
                 val range = info.exposureState.exposureCompensationRange
                 control.setExposureCompensationIndex(
@@ -518,7 +518,13 @@ class CameraController(
                     mainExecutor,
                 )
             } else {
-                callback(Result.success(mapOf("isFocusSuccessful" to null)))
+                callback(Result.success(buildMap {
+                    put("isFocusSuccessful", null)
+                    if (zoomTarget != null && geometryFloor != null) {
+                        put("visionGeometryFloor", geometryFloor)
+                        put("visionZoomChanged", zoomTarget != zoomState?.zoomRatio)
+                    }
+                }))
             }
         } catch (exception: Exception) {
             callback(Result.failure(exception))

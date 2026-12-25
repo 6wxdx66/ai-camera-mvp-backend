@@ -15,9 +15,7 @@ class CameraBridge {
   static Future<void> finishStartupRenderCleanup() =>
       _channel.invokeMethod<void>('finishStartupRenderCleanup');
 
-  static Stream<Map<String, dynamic>> get events => _events
-      .receiveBroadcastStream()
-      .map((event) => Map<String, dynamic>.from(event as Map));
+  static Stream<Object?> get events => _events.receiveBroadcastStream();
 
   static Future<Map<String, dynamic>> start({
     String lens = 'back',

@@ -736,3 +736,9 @@ B 使用荣耀 X50i+（Android 14、MagicOS 8.0）测试 `w043b-3b-debug.apk`，
 原生 ML Kit 基础版已在 B1 完成电脑端集成及打包。B2 定版 [视觉事件协议 v1](W05_VISION_CONTRACT_V1.md)，收紧 Dart `partial` 有效证据，锁定能力名称数组和推理耗时规则。保留 14 条草案夹具，实际 Kotlin 发布端夹具扩至 19 条并通过跨端兼容验证。依赖获取、静态分析通过，Flutter 147/147，Android 原生 73/73（B 新增 7/7）。B1 APK 摘要保持一致。
 
 Flutter 正式事件消费和人体引导图层尚未接入，真实模型推理、设备坐标和性能仍待 B 验证。接入顺序和诊断建议见 [W05.1-B2 联调记录](W05_1B2_PROTOCOL_INTEGRATION.md)。本轮保存 B1 和 B2 成果，停在 W05.1-B2。
+
+## W05.2 取景页视觉接入
+
+Flutter 已复用相机事件订阅接入原生 `vision.*`。启动与重绑按相机会话确认早到事件，并筛选几何、事件序号及帧号。结果有效期 450 ms，扣除已知原生阶段和 Flutter 握手等待；无人、失败、过期或会话变化清除旧结果。原生仅增加变焦控制回执的几何水位，视觉 v1 保持。左上角 Debug「AI视觉诊断」可查看实时状态并复制脱敏 JSON，尚未接入人体或骨骼绘制。
+
+Flutter 154/154、Android 原生 73/73，静态分析与 Debug 构建通过。`calibration/builds/w052-debug.apk` SHA-256 `12C0ECAB9C8D922CA7ED7F300D7F3F9C84DB5D10E113CA3F999B202BD4F5731B`，同 B1 证书的 v2 签名、TFLite 和滤镜资源检查通过。首次离线推理、实际人物检测、相机与滤镜同跑及热态表现待 B 回执。见 [开发记录](W05_2_LIVE_VISION_STATE.md) 和 [B 手机清单](W05_2_B_DEVICE_CHECK.md)。本轮停在 W05.2，工作区变更未提交。
