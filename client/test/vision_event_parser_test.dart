@@ -240,6 +240,54 @@ void main() {
         VisionParseIssue.inconsistent);
   });
 
+  test('capability point names allow an empty array and reject null', () {
+    final ready = sample(1);
+    final capabilities = ready['capabilities'] as Map;
+    capabilities['keypointNames'] = [];
+    expect(parse<VisionStateEvent>(ready).capabilities!.keypointNames, isEmpty);
+    capabilities['keypointNames'] = null;
+    rejects(ready, r'$.capabilities.keypointNames', VisionParseIssue.required);
+  });
+
+  test('partial needs evidence from a valid point or an independent box', () {
+    rejects(sample(6)..['subjects'] = [], r'$.subjects',
+        VisionParseIssue.inconsistent);
+    final message = sample(6);
+    final person = subject(message);
+    person['keypoints'] = [
+      {'name': 'nose', 'valid': false}
+    ];
+    rejects(message, r'$.subjects', VisionParseIssue.inconsistent);
+    person['box'] = [.1, .2, .8, .9];
+    person['boxSource'] = 'poseDerived';
+    rejects(message, r'$.subjects', VisionParseIssue.inconsistent);
+    person['boxSource'] = 'detector';
+    expect(parse<VisionResultEvent>(message).subjects!.single.boxSource,
+        VisionBoxSource.detector);
+  });
+
+  test('successful results require finite measured inference duration', () {
+    for (final index in [5, 6]) {
+      rejects(sample(index)..remove('inferenceMs'), r'$.inferenceMs',
+          VisionParseIssue.required);
+      for (final value in [-1, double.nan, double.infinity]) {
+        rejects(sample(index)..['inferenceMs'] = value, r'$.inferenceMs',
+            VisionParseIssue.range);
+      }
+    }
+    expect(parse<VisionResultEvent>(sample(7)).inferenceMs, isNull);
+    expect(parse<VisionResultEvent>(sample(7)..['inferenceMs'] = 3).inferenceMs,
+        3);
+  });
+
+  test('invalid keypoints reject coordinates even when they are finite', () {
+    final message = sample(6);
+    final point = (subject(message)['keypoints'] as List).last as Map;
+    point['x'] = .5;
+    rejects(
+        message, r'$.subjects[0].keypoints[1]', VisionParseIssue.inconsistent);
+  });
+
   test('invalid numeric, enum, and boolean fields are rejected', () {
     rejects(
         sample(0)..['eventSeq'] = -1, r'$.eventSeq', VisionParseIssue.range);

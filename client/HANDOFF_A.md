@@ -724,3 +724,15 @@ B 使用荣耀 X50i+（Android 14、MagicOS 8.0）测试 `w043b-3b-debug.apk`，
 ## W05.1-A 独立视觉数据模型与解析
 
 沿用未定版的 W05.0 草案，独立实现状态、几何和结果消息的不可变 Dart 类型及校验。14 条草案消息保存在测试目录。真正的人体识别及相机订阅、页面状态与叠层接入待正式契约确认，详见 [模型和回归记录](W05_1A_VISION_MODELS.md)。本阶段保留 W05.0 草案和现有第四周 APK，停在 W05.1-A。
+
+## W05.1-B1 原生人体姿态接入
+
+在 A 的 `fc000552692a137924f80c7e5e4fc010679b0790` 基线核对并应用 B 分支 `feat/w05-vision` 的两笔增量。原生提交 `d9b33840c1bd66b2bf07d703fd28c819372e7cdc`，回执及分支末端 `2741228f81db9f7333e1165ca8b8147d79d0ca8e`。Google Maven 的 `18.0.0` POM 返回 404，官方基础版 `18.0.0-beta5` 通过 Gradle 实际解析，两个 TFLite 文件与官方 AAR 字节一致。原生会话隔离、Bitmap 背压和释放已修正，实际 Kotlin 发布夹具可经现有 Dart 解析器读取。Flutter 生产事件接入和 UI 叠层仍在后续阶段。
+
+`pub get`、静态分析、debug 构建通过，Flutter 142/142，Android JVM 73/73（含 B 新增 7/7）。`calibration/builds/w051-b1-debug.apk` 为 229,954,135 字节，SHA-256 `4FCA95EEDB2441040EADB368C733AFEEA91B8C067221CA22432838E5131EC655`，同第四周证书的 Android Debug v2 签名及正式滤镜资源通过。真机首次离线推理、首帧和热态性能、前摄镜像及 ≤3% 坐标误差仍待 B。交付、事件差异及真机步骤见 [W05.1-B1 接入报告](W05_1B1_NATIVE_INTEGRATION.md)。工作区增量未暂存，本轮停在 W05.1-B1。
+
+## W05.1-B2 视觉协议 v1 定版
+
+原生 ML Kit 基础版已在 B1 完成电脑端集成及打包。B2 定版 [视觉事件协议 v1](W05_VISION_CONTRACT_V1.md)，收紧 Dart `partial` 有效证据，锁定能力名称数组和推理耗时规则。保留 14 条草案夹具，实际 Kotlin 发布端夹具扩至 19 条并通过跨端兼容验证。依赖获取、静态分析通过，Flutter 147/147，Android 原生 73/73（B 新增 7/7）。B1 APK 摘要保持一致。
+
+Flutter 正式事件消费和人体引导图层尚未接入，真实模型推理、设备坐标和性能仍待 B 验证。接入顺序和诊断建议见 [W05.1-B2 联调记录](W05_1B2_PROTOCOL_INTEGRATION.md)。本轮保存 B1 和 B2 成果，停在 W05.1-B2。

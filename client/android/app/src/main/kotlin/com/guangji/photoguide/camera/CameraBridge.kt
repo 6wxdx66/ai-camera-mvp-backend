@@ -59,12 +59,20 @@ class CameraBridge(
         context = activity.applicationContext,
         lifecycleOwner = lifecycleOwner,
         onFrame = { event ->
-            mainHandler.post {
+            val deliver = Runnable {
                 // Recovery can finish before Dart attaches its event listener.
                 if ((event["filterPreviewUnavailable"] == true || event["previewRecovered"] == true) && eventSink == null) {
                     pendingFilterRecovery = event
                 }
                 eventSink?.success(event)
+            }
+            // VisionRuntime publishes on the main thread; keep its geometry/result order.
+            if ((event["type"] as? String)?.startsWith("vision.") == true &&
+                Looper.myLooper() == Looper.getMainLooper()
+            ) {
+                deliver.run()
+            } else {
+                mainHandler.post(deliver)
             }
         },
     )
@@ -324,6 +332,8 @@ class CameraBridge(
         eventSink = events
         pendingFilterRecovery?.let { events?.success(it) }
         pendingFilterRecovery = null
+        // Resubscribe: send the current vision state and geometry with fresh eventSeq.
+        controller.visionSnapshot().forEach { events?.success(it) }
     }
 
     override fun onCancel(arguments: Any?) {

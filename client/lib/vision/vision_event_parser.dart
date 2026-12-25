@@ -34,7 +34,7 @@ final class VisionMalformed extends VisionParseResult {
   final VisionParseIssue issue;
 }
 
-/// Standalone parser for the provisional W05.0 vocabulary.
+/// Stateless parser for the v1 vision wire format.
 VisionParseResult parseVisionEvent(Object? message) {
   if (message is! Map<Object?, Object?>) {
     return const VisionIgnored(VisionIgnoreReason.nonVisionEvent);
@@ -155,6 +155,15 @@ VisionResultEvent _result(_Field root, VisionEventHeader header) {
   if (!hasResult && subjects.value != null) {
     subjects.invalid(VisionParseIssue.inconsistent);
   }
+  final people = hasResult
+      ? _unique(subjects, _subject, 'subjectId', (item) => item.subjectId)
+      : null;
+  if (status == VisionResultStatus.partial &&
+      !people!.any((person) =>
+          person.keypoints.any((point) => point.valid) ||
+          person.boxSource == VisionBoxSource.detector)) {
+    subjects.invalid(VisionParseIssue.inconsistent);
+  }
   final received = root['frameReceivedAtMs'].integer();
   final completed = root['completedAtMs'].integer();
   final captured = root['capturedAtMs'].optional((item) => item.integer());
@@ -174,9 +183,7 @@ VisionResultEvent _result(_Field root, VisionEventHeader header) {
     completedAtMs: completed,
     capturedAtMs: captured,
     status: status,
-    subjects: hasResult
-        ? _unique(subjects, _subject, 'subjectId', (item) => item.subjectId)
-        : null,
+    subjects: people,
     inferenceMs: hasResult
         ? inference.number(min: 0)
         : inference.optional((item) => item.number(min: 0)),

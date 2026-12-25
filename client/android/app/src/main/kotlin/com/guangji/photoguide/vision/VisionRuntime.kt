@@ -1,0 +1,443 @@
+package com.guangji.photoguide.vision
+
+import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.ZoomState
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.pose.Pose
+import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.PoseDetector
+import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
+import com.google.mlkit.vision.pose.PoseLandmark
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * W05.0 原生视觉发布器（ML Kit Pose Detection 单人体实验）。
+ *
+ * 只发 vision.state / vision.geometry / vision.result；旧 frame 由 FrameAnalyzer 保留。
+ * 分析线程复制 upright crop Bitmap；主线程调度异步推理并串行发布事件。
+ */
+class VisionRuntime(
+    private val sessionId: String,
+    private val lens: String,
+    private val aspectRatio: String,
+    private var previewView: View?,
+    private var zoomState: LiveData<ZoomState>?,
+    private val onEvent: (Map<String, Any?>) -> Unit,
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainExecutor = Executor { command -> mainHandler.post(command) }
+    private val publisher = VisionEventPublisher(sessionId)
+    private val frameCounter = AtomicInteger(0)
+    private val detectorOptions: PoseDetectorOptions by lazy {
+        PoseDetectorOptions.Builder()
+            .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
+            .build()
+    }
+
+    @Volatile private var active = false
+    @Volatile private var preview: PreviewStamp? = null
+    private var detector: PoseDetector? = null
+    private val mailbox = Any()
+    private var pending: PendingFrame? = null
+    private var drainPosted = false
+    private var inFlight = false
+    private var geometryId = 0
+    private var currentGeometry: VisionGeometrySnapshot? = null
+    private var lastPublishedFrame = 0
+    private var currentState: String? = null
+    private var currentCapabilities: Map<String, Any?>? = null
+    private var currentError: Map<String, Any?>? = null
+    private data class PreviewStamp(val width: Int, val height: Int, val zoom: Float?)
+    private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        refreshPreview()
+    }
+    private val attachmentListener = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = refreshPreview()
+        override fun onViewDetachedFromWindow(view: View) {
+            preview = null
+            currentGeometry = null
+        }
+    }
+    private val zoomObserver = Observer<ZoomState> { refreshPreview() }
+
+    private fun refreshPreview() {
+        val view = previewView
+        val next = if (view != null && view.isAttachedToWindow && view.width > 0 && view.height > 0) {
+            PreviewStamp(view.width, view.height, zoomState?.value?.zoomRatio)
+        } else null
+        if (preview != next) {
+            preview = next
+            currentGeometry = null
+        }
+    }
+
+    private data class PendingFrame(
+        val bitmap: Bitmap,
+        val geometry: VisionGeometrySnapshot,
+        val frameId: Int,
+        val receivedAtMs: Long,
+        val previewStamp: PreviewStamp,
+        val imageWidth: Int,
+        val imageHeight: Int,
+    )
+
+    fun start() {
+        if (currentState != null) return
+        currentState = VisionProtocol.STATE_LOADING
+        onEvent(publisher.state(VisionProtocol.STATE_LOADING))
+        try {
+            detector = PoseDetection.getClient(detectorOptions)
+            previewView?.addOnLayoutChangeListener(layoutListener)
+            previewView?.addOnAttachStateChangeListener(attachmentListener)
+            zoomState?.observeForever(zoomObserver)
+            refreshPreview()
+        } catch (_: Throwable) {
+            detachPreview()
+            closeDetector()
+            currentState = VisionProtocol.STATE_INIT_FAILED
+            currentError = VisionProtocol.error(
+                code = "MODEL_INIT_FAILED",
+                retryable = true,
+                detail = "ML Kit pose client initialization failed",
+            )
+            onEvent(publisher.state(VisionProtocol.STATE_INIT_FAILED, error = currentError))
+            return
+        }
+        active = true
+        currentState = VisionProtocol.STATE_READY
+        currentCapabilities = VisionProtocol.capabilities()
+        onEvent(publisher.state(VisionProtocol.STATE_READY, currentCapabilities))
+    }
+
+    fun stop() {
+        if (currentState == VisionProtocol.STATE_STOPPED) return
+        synchronized(mailbox) {
+            active = false
+            pending?.bitmap?.let(::recycle)
+            pending = null
+        }
+        detachPreview()
+        // The outstanding Task owns its input until its completion callback.
+        if (!inFlight) closeDetector()
+        currentState = VisionProtocol.STATE_STOPPED
+        currentCapabilities = null
+        currentError = null
+        onEvent(publisher.state(VisionProtocol.STATE_STOPPED))
+    }
+
+    private fun detachPreview() {
+        preview = null
+        currentGeometry = null
+        previewView?.removeOnLayoutChangeListener(layoutListener)
+        previewView?.removeOnAttachStateChangeListener(attachmentListener)
+        zoomState?.removeObserver(zoomObserver)
+        previewView = null
+        zoomState = null
+    }
+
+    private fun closeDetector() {
+        try {
+            detector?.close()
+        } catch (_: Throwable) {
+        }
+        detector = null
+    }
+
+    /** 订阅恢复时由 CameraBridge 在主线程调用，返回新的 state/geometry 快照。 */
+    fun snapshotEvents(): List<Map<String, Any?>> {
+        val state = currentState ?: return emptyList()
+        val events = mutableListOf<Map<String, Any?>>()
+        events += publisher.state(state, currentCapabilities, currentError)
+        currentGeometry?.let { geometry ->
+            events += publisher.geometry(geometry.geometryId, geometry)
+        }
+        return events
+    }
+
+    /**
+     * 由 FrameAnalyzer 在分析线程调用。必须在返回前完成位图复制，ImageProxy 随后由
+     * FrameAnalyzer 的 finally 关闭；本类不持有 ImageProxy。
+     */
+    fun onImage(image: ImageProxy) {
+        if (!active) return
+        val view = preview ?: return
+        val frameId = frameCounter.incrementAndGet()
+        val receivedAt = SystemClock.elapsedRealtime()
+        val crop = image.cropRect
+        val geometry = VisionGeometryCalculator.fromAnalysis(
+            lens = lens,
+            aspectRatio = aspectRatio,
+            analysisWidth = image.width,
+            analysisHeight = image.height,
+            cropLeft = crop.left,
+            cropTop = crop.top,
+            cropRight = crop.right,
+            cropBottom = crop.bottom,
+            rotationDegrees = image.imageInfo.rotationDegrees,
+            previewWidth = view.width,
+            previewHeight = view.height,
+            previewMirrored = lens == "front",
+            zoomRatio = view.zoom,
+        ) ?: return
+        val bitmap = try {
+            uprightCropBitmap(image)
+        } catch (_: Throwable) {
+            mainHandler.post { publishPreprocessFailure(geometry, view, frameId, receivedAt) }
+            return
+        }
+        synchronized(mailbox) {
+            if (!active || preview !== view) {
+                recycle(bitmap)
+                return
+            }
+            pending?.bitmap?.let(::recycle)
+            pending =
+                PendingFrame(
+                    bitmap = bitmap,
+                    geometry = geometry,
+                    frameId = frameId,
+                    receivedAtMs = receivedAt,
+                    previewStamp = view,
+                    imageWidth = bitmap.width,
+                    imageHeight = bitmap.height,
+                )
+            if (!drainPosted) {
+                drainPosted = mainHandler.post { drainLatest() }
+                if (!drainPosted) {
+                    pending = null
+                    recycle(bitmap)
+                }
+            }
+        }
+    }
+
+    private fun drainLatest() {
+        val frame = synchronized(mailbox) {
+            drainPosted = false
+            val next = pending ?: return
+            if (!active || next.previewStamp !== preview || next.frameId <= lastPublishedFrame) {
+                pending = null
+                recycle(next.bitmap)
+                return
+            }
+            if (!inFlight) pending = null
+            next
+        }
+        val geometry = ensureGeometry(frame.geometry)
+        // While busy, only inspect the immutable geometry. The producer can
+        // replace and recycle the pending bitmap at any time.
+        if (!inFlight) startInference(frame.copy(geometry = geometry))
+    }
+
+    private fun ensureGeometry(snapshot: VisionGeometrySnapshot): VisionGeometrySnapshot {
+        val current = currentGeometry
+        if (current == null || current.signature != snapshot.signature) {
+            geometryId += 1
+            val updated = snapshot.copy(geometryId = geometryId)
+            currentGeometry = updated
+            onEvent(publisher.geometry(updated.geometryId, updated))
+            return updated
+        }
+        return current
+    }
+
+    private fun startInference(frame: PendingFrame) {
+        val poseDetector = detector
+        if (!active || poseDetector == null) {
+            recycle(frame.bitmap)
+            return
+        }
+        inFlight = true
+        val startedAt = SystemClock.elapsedRealtime()
+        val inputImage = try {
+            InputImage.fromBitmap(frame.bitmap, 0)
+        } catch (_: Throwable) {
+            finishBeforeTask(frame, startedAt, "PREPROCESS_FAILED", "InputImage creation failed")
+            return
+        }
+        val task = try {
+            poseDetector.process(inputImage)
+        } catch (_: Throwable) {
+            finishBeforeTask(frame, startedAt, "INFERENCE_FAILED", "ML Kit pose task failed")
+            return
+        }
+        task.addOnCompleteListener(mainExecutor) { completed ->
+            try {
+                // A queued newer crop may supersede this frame before its drain runs.
+                val next = synchronized(mailbox) { pending }
+                if (active && next != null && next.previewStamp === preview &&
+                    next.frameId > lastPublishedFrame
+                ) {
+                    ensureGeometry(next.geometry)
+                }
+                if (!isCurrent(frame)) return@addOnCompleteListener
+                if (!completed.isSuccessful) {
+                    publishInferenceFailure(frame, startedAt, "INFERENCE_FAILED", "ML Kit pose task failed")
+                    return@addOnCompleteListener
+                }
+                val completedAt = maxOf(SystemClock.elapsedRealtime(), frame.receivedAtMs)
+                val (status, subjects) = poseResult(keypoints(completed.result, frame))
+                lastPublishedFrame = frame.frameId
+                onEvent(publisher.result(
+                    geometryId = frame.geometry.geometryId,
+                    frameId = frame.frameId,
+                    frameReceivedAtMs = frame.receivedAtMs,
+                    completedAtMs = completedAt,
+                    status = status,
+                    subjects = subjects,
+                    inferenceMs = (completedAt - startedAt).toDouble(),
+                ))
+            } catch (_: Exception) {
+                publishInferenceFailure(frame, startedAt, "INFERENCE_FAILED", "Pose output processing failed")
+            } finally {
+                recycle(frame.bitmap)
+                inFlight = false
+                if (active) drainLatest() else closeDetector()
+            }
+        }
+    }
+
+    private fun finishBeforeTask(frame: PendingFrame, startedAt: Long, code: String, detail: String) {
+        try {
+            publishInferenceFailure(frame, startedAt, code, detail)
+        } finally {
+            recycle(frame.bitmap)
+            inFlight = false
+        }
+    }
+
+    private fun isCurrent(frame: PendingFrame): Boolean =
+        active && preview === frame.previewStamp &&
+            currentGeometry?.geometryId == frame.geometry.geometryId &&
+            frame.frameId > lastPublishedFrame
+
+    private fun publishPreprocessFailure(
+        geometry: VisionGeometrySnapshot,
+        view: PreviewStamp,
+        frameId: Int,
+        receivedAtMs: Long,
+    ) {
+        if (!active || preview !== view || frameId <= lastPublishedFrame) return
+        val current = ensureGeometry(geometry)
+        lastPublishedFrame = frameId
+        val completedAt = maxOf(SystemClock.elapsedRealtime(), receivedAtMs)
+        onEvent(
+            publisher.result(
+                geometryId = current.geometryId,
+                frameId = frameId,
+                frameReceivedAtMs = receivedAtMs,
+                completedAtMs = completedAt,
+                status = VisionProtocol.STATUS_INFERENCE_FAILED,
+                error = VisionProtocol.error(
+                    code = "PREPROCESS_FAILED",
+                    retryable = true,
+                    detail = "YUV crop/rotation failed",
+                ),
+            ),
+        )
+    }
+
+    private fun publishInferenceFailure(
+        frame: PendingFrame,
+        startedAt: Long,
+        code: String,
+        detail: String,
+    ) {
+        if (!isCurrent(frame)) return
+        lastPublishedFrame = frame.frameId
+        val completedAt = maxOf(SystemClock.elapsedRealtime(), frame.receivedAtMs)
+        onEvent(
+            publisher.result(
+                geometryId = frame.geometry.geometryId,
+                frameId = frame.frameId,
+                frameReceivedAtMs = frame.receivedAtMs,
+                completedAtMs = completedAt,
+                status = VisionProtocol.STATUS_INFERENCE_FAILED,
+                inferenceMs = (completedAt - startedAt).toDouble(),
+                error = VisionProtocol.error(code = code, retryable = true, detail = detail),
+            ),
+        )
+    }
+
+    private fun keypoints(
+        pose: Pose?,
+        frame: PendingFrame,
+    ): Map<String, Pair<Double, Double>> {
+        if (pose == null || pose.allPoseLandmarks.isEmpty()) return emptyMap()
+        val width = frame.imageWidth.toDouble()
+        val height = frame.imageHeight.toDouble()
+        val points = mutableMapOf<String, Pair<Double, Double>>()
+        for ((name, type) in KEYPOINT_TYPES) {
+            val landmark = pose.getPoseLandmark(type)
+            val position = landmark?.position
+            val valid = landmark != null && position != null &&
+                landmark.inFrameLikelihood >= 0.5f &&
+                position.x.isFinite() && position.y.isFinite()
+            if (valid) {
+                val x = position.x.toDouble() / width
+                val y = position.y.toDouble() / height
+                points[name] = x to y
+            }
+        }
+        return points
+    }
+
+    private fun uprightCropBitmap(image: ImageProxy): Bitmap {
+        require(image.format == ImageFormat.YUV_420_888)
+        var owned = image.toBitmap()
+        try {
+            require(owned.width == image.width && owned.height == image.height)
+            fun replace(next: Bitmap) {
+                if (next !== owned) recycle(owned)
+                owned = next
+            }
+            val crop = image.cropRect
+            replace(Bitmap.createBitmap(owned, crop.left, crop.top, crop.width(), crop.height()))
+            val rotation = image.imageInfo.rotationDegrees
+            if (rotation != 0) {
+                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                replace(Bitmap.createBitmap(owned, 0, 0, owned.width, owned.height, matrix, true))
+            }
+            return owned
+        } catch (error: Throwable) {
+            recycle(owned)
+            throw error
+        }
+    }
+
+    private fun recycle(bitmap: Bitmap) {
+        if (!bitmap.isRecycled) bitmap.recycle()
+    }
+
+    companion object {
+        private val KEYPOINT_TYPES = listOf(
+            "nose" to PoseLandmark.NOSE,
+            "leftEye" to PoseLandmark.LEFT_EYE,
+            "rightEye" to PoseLandmark.RIGHT_EYE,
+            "leftEar" to PoseLandmark.LEFT_EAR,
+            "rightEar" to PoseLandmark.RIGHT_EAR,
+            "leftShoulder" to PoseLandmark.LEFT_SHOULDER,
+            "rightShoulder" to PoseLandmark.RIGHT_SHOULDER,
+            "leftElbow" to PoseLandmark.LEFT_ELBOW,
+            "rightElbow" to PoseLandmark.RIGHT_ELBOW,
+            "leftWrist" to PoseLandmark.LEFT_WRIST,
+            "rightWrist" to PoseLandmark.RIGHT_WRIST,
+            "leftHip" to PoseLandmark.LEFT_HIP,
+            "rightHip" to PoseLandmark.RIGHT_HIP,
+            "leftKnee" to PoseLandmark.LEFT_KNEE,
+            "rightKnee" to PoseLandmark.RIGHT_KNEE,
+            "leftAnkle" to PoseLandmark.LEFT_ANKLE,
+            "rightAnkle" to PoseLandmark.RIGHT_ANKLE,
+        )
+    }
+}
