@@ -8,6 +8,20 @@ import 'vision_event_parser.dart';
 
 enum VisionResultPhase { waiting, noPerson, person, partial, failed, expired }
 
+enum _VisionCount {
+  malformed,
+  unsupportedVersion,
+  staleOrOutOfOrder,
+  inferenceFailed,
+  expiredOnArrival,
+  expiredByTimer,
+  receivedResultCount,
+  successfulResultCount,
+  personResultCount,
+  noPersonResultCount,
+  partialResultCount,
+}
+
 /// Processes one camera page's native stream independently of its widget tree.
 class VisionSessionController extends ChangeNotifier {
   VisionSessionController({
@@ -37,8 +51,9 @@ class VisionSessionController extends ChangeNotifier {
   VisionState _model = VisionState.uninitialized;
   VisionResultPhase _phase = VisionResultPhase.waiting;
   String? _errorCode;
-  int _malformed = 0, _unsupported = 0, _stale = 0, _failures = 0;
-  int _expiredOnArrival = 0, _expiredByTimer = 0;
+  final _lifetimeCounts = List<int>.filled(_VisionCount.values.length, 0);
+  final _sessionCounts = List<int>.filled(_VisionCount.values.length, 0);
+  Duration? _sessionStartedAt;
 
   String? get sessionId => _sessionId;
   VisionState get model => _model;
@@ -87,6 +102,9 @@ class VisionSessionController extends ChangeNotifier {
       return;
     }
     if (id == _sessionId && !_binding) return;
+    if (!_binding) _reset(VisionState.uninitialized);
+    _sessionCounts.fillRange(0, _sessionCounts.length, 0);
+    _sessionStartedAt = _elapsed();
     _sessionId = id;
     _binding = false;
     final events = _pending.toList();
@@ -107,6 +125,7 @@ class VisionSessionController extends ChangeNotifier {
     _pending.clear();
     _samples.clear();
     _sessionId = null;
+    _sessionStartedAt = null;
     _binding = false;
     _state = null;
     _geometry = null;
@@ -156,9 +175,10 @@ class VisionSessionController extends ChangeNotifier {
       case VisionIgnored():
         return true;
       case VisionUnsupportedVersion():
-        _unsupported++;
+        _count(_VisionCount.unsupportedVersion,
+            current: _claimsCurrentSession(message));
       case VisionMalformed():
-        _malformed++;
+        _count(_VisionCount.malformed, current: _claimsCurrentSession(message));
       case VisionParsed(:final event):
         final received = _elapsed();
         if (_binding) {
@@ -172,15 +192,36 @@ class VisionSessionController extends ChangeNotifier {
     return true;
   }
 
+  bool _claimsCurrentSession(Object? message) =>
+      _sessionId != null &&
+      message is Map &&
+      message['sessionId'] == _sessionId;
+
+  void _count(_VisionCount count, {bool current = true}) {
+    _lifetimeCounts[count.index]++;
+    if (current && _sessionStartedAt != null) _sessionCounts[count.index]++;
+  }
+
+  Map<String, int> _counts(List<int> values) => {
+        for (final count in _VisionCount.values)
+          count.name: values[count.index],
+        'expired': values[_VisionCount.expiredOnArrival.index] +
+            values[_VisionCount.expiredByTimer.index],
+      };
+
   void recordChannelError() {
     _errorCode = 'VISION_CHANNEL_ERROR';
     notifyListeners();
   }
 
   void _accept(VisionEvent event, Duration received) {
-    if (event.header.sessionId != _sessionId ||
-        event.header.eventSeq <= _lastSequence) {
-      _stale++;
+    if (event.header.sessionId != _sessionId) {
+      _count(_VisionCount.staleOrOutOfOrder, current: false);
+      return;
+    }
+    if (event is VisionResultEvent) _count(_VisionCount.receivedResultCount);
+    if (event.header.eventSeq <= _lastSequence) {
+      _count(_VisionCount.staleOrOutOfOrder);
       return;
     }
     switch (event) {
@@ -200,7 +241,7 @@ class VisionSessionController extends ChangeNotifier {
         if (_model != VisionState.ready ||
             event.geometryId <= _geometryFloor ||
             (current != null && event.geometryId < current.geometryId)) {
-          _stale++;
+          _count(_VisionCount.staleOrOutOfOrder);
           return;
         }
         if (_changingGeometry) {
@@ -213,7 +254,7 @@ class VisionSessionController extends ChangeNotifier {
         if (_model != VisionState.ready ||
             event.geometryId != _geometry?.geometryId ||
             event.frameId <= _lastResultFrame) {
-          _stale++;
+          _count(_VisionCount.staleOrOutOfOrder);
           return;
         }
         _acceptResult(event, received);
@@ -232,17 +273,23 @@ class VisionSessionController extends ChangeNotifier {
       _clearResult(VisionResultPhase.failed);
       _lastStatus = status;
       _errorCode = event.error!.code;
-      _failures++;
+      _count(_VisionCount.inferenceFailed);
       return;
     }
     final age = Duration(
         milliseconds: event.header.emittedAtMs - event.frameReceivedAtMs);
     final remaining = resultLifetime - age - (_elapsed() - received);
+    _count(_VisionCount.successfulResultCount);
+    _count(event.subjects!.isEmpty
+        ? _VisionCount.noPersonResultCount
+        : _VisionCount.personResultCount);
+    if (status == VisionResultStatus.partial)
+      _count(_VisionCount.partialResultCount);
     _firstSuccess ??= event;
     _samples.addLast((received, event.inferenceMs!));
     if (_samples.length > 40) _samples.removeFirst();
     if (remaining <= Duration.zero) {
-      _expiredOnArrival++;
+      _count(_VisionCount.expiredOnArrival);
       // A successful empty frame also invalidates a previous person.
       if (event.subjects!.isEmpty) {
         _lastResultFrame = event.frameId;
@@ -264,7 +311,7 @@ class VisionSessionController extends ChangeNotifier {
             ? VisionResultPhase.noPerson
             : VisionResultPhase.person;
     _expiry = Timer(remaining, () {
-      _expiredByTimer++;
+      _count(_VisionCount.expiredByTimer);
       _clearResult(VisionResultPhase.expired);
       notifyListeners();
     });
@@ -280,7 +327,7 @@ class VisionSessionController extends ChangeNotifier {
 
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
-        'buildStage': 'W05.3-A',
+        'buildStage': 'W05.3-B',
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
@@ -299,15 +346,13 @@ class VisionSessionController extends ChangeNotifier {
         'averageInferenceMs': averageInferenceMs,
         'receivedSuccessHz': receivedHz,
         'recentErrorCode': errorCode,
-        'counts': {
-          'malformed': _malformed,
-          'unsupportedVersion': _unsupported,
-          'staleOrOutOfOrder': _stale,
-          'expired': _expiredOnArrival + _expiredByTimer,
-          'expiredOnArrival': _expiredOnArrival,
-          'expiredByTimer': _expiredByTimer,
-          'inferenceFailed': _failures,
-        },
+        'counts': _counts(_lifetimeCounts),
+        'sessionStartedAtMonotonicMs': _sessionStartedAt?.inMilliseconds,
+        'sessionDurationMs': _sessionStartedAt == null
+            ? null
+            : (_elapsed() - _sessionStartedAt!).inMilliseconds,
+        'sessionCounts':
+            _sessionStartedAt == null ? null : _counts(_sessionCounts),
         'timeBasis': {
           'native': 'Android elapsedRealtime milliseconds',
           'receiveRate': 'Dart monotonic receipt, last 3 seconds',

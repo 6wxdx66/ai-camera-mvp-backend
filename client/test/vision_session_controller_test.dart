@@ -189,4 +189,52 @@ void main() {
     expect((json['timeBasis'] as Map)['channelDelayMs'], isNull);
     v.dispose();
   });
+
+  testWidgets(
+      'session counters isolate late events while lifetime counters are retained',
+      (tester) async {
+    final origin = tester.binding.clock.now();
+    final v = VisionSessionController(
+        elapsed: () => tester.binding.clock.now().difference(origin));
+    bind(v);
+    v.dispatch(event(4, 3));
+    await tester.pump(const Duration(milliseconds: 450));
+    v.dispatch(event(2, 4, frame: 6));
+    v.dispatch(event(6, 5, frame: 8));
+    final first = v.diagnostics();
+    final counts = first['sessionCounts'] as Map;
+    expect(first['sessionDurationMs'], 450);
+    expect(counts['receivedResultCount'], 3);
+    expect(counts['successfulResultCount'], 2);
+    expect(counts['personResultCount'], 1);
+    expect(counts['noPersonResultCount'], 1);
+    expect(counts['partialResultCount'], 1);
+    expect(counts['expiredByTimer'], 1);
+    expect(counts['inferenceFailed'], 1);
+    v.beginBinding();
+    v.dispatch(event(0, 1, session: 'next'));
+    v.dispatch(event(1, 2, session: 'next'));
+    v.dispatch(event(6, 6, session: 'active'));
+    v.confirmSession('next');
+    v.dispatch(event(4, 3, session: 'next'));
+    v.dispatch(event(4, 3, session: 'next'));
+    v.dispatch({'type': 'vision.result', 'version': 1, 'sessionId': 'active'});
+    v.dispatch({'type': 'vision.result', 'version': 1, 'sessionId': 'next'});
+    final next = v.diagnostics();
+    final current = next['sessionCounts'] as Map,
+        lifetime = next['counts'] as Map;
+    expect(current['receivedResultCount'], 2);
+    expect(current['successfulResultCount'], 1);
+    expect(current['staleOrOutOfOrder'], 1);
+    expect(current['malformed'], 1);
+    expect(current['expired'], 0);
+    expect(current['inferenceFailed'], 0);
+    expect(lifetime['staleOrOutOfOrder'], 2);
+    expect(lifetime['malformed'], 2);
+    expect(lifetime['expired'], 1);
+    expect(lifetime['inferenceFailed'], 1);
+    v.stop();
+    expect(v.diagnostics()['sessionCounts'], isNull);
+    v.dispose();
+  });
 }

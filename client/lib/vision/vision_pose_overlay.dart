@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import 'vision_coordinate_mapper.dart';
 import 'vision_event.dart';
+import 'vision_pose_stabilizer.dart';
 import 'vision_session_controller.dart';
 
 class VisionOverlayOptions {
@@ -9,24 +10,36 @@ class VisionOverlayOptions {
       {this.boxes = false,
       this.points = false,
       this.skeleton = false,
-      this.names = false});
+      this.names = false,
+      this.stable = false,
+      this.compact = false});
 
   final bool boxes, points, skeleton, names;
+  final bool stable, compact;
   bool get enabled => boxes || points || skeleton || names;
 
   VisionOverlayOptions copyWith(
-          {bool? boxes, bool? points, bool? skeleton, bool? names}) =>
+          {bool? boxes,
+          bool? points,
+          bool? skeleton,
+          bool? names,
+          bool? stable,
+          bool? compact}) =>
       VisionOverlayOptions(
           boxes: boxes ?? this.boxes,
           points: points ?? this.points,
           skeleton: skeleton ?? this.skeleton,
-          names: names ?? this.names);
+          names: names ?? this.names,
+          stable: stable ?? this.stable,
+          compact: compact ?? this.compact);
 
   Map<String, bool> toJson() => {
         'boxes': boxes,
         'points': points,
         'skeleton': skeleton,
         'names': names,
+        'stable': stable,
+        'compact': compact,
       };
 }
 
@@ -72,6 +85,7 @@ class VisionOverlayScene {
     required Size size,
     required double dpr,
     required VisionOverlayOptions options,
+    VisionDisplayPose? display,
   }) {
     if (sessionId == null ||
         geometry == null ||
@@ -86,16 +100,19 @@ class VisionOverlayScene {
         result.geometryId != geometry.geometryId)
       return VisionOverlayScene._(visible, subjects);
 
+    final stable =
+        options.stable && identical(display?.raw, result) ? display : null;
     for (final subject in result.subjects ?? const <VisionSubject>[]) {
+      final displayBox = stable?.box ?? subject.box;
       final box =
-          options.boxes && subject.box != null && subject.boxSource != null
-              ? mapper.box(subject.box!)
+          options.boxes && displayBox != null && subject.boxSource != null
+              ? mapper.box(displayBox)
               : null;
       final mapped = <String, Offset>{};
       final points = <String, Offset>{};
       if (options.points || options.names || options.skeleton) {
         for (final keypoint in subject.keypoints) {
-          final position = keypoint.position;
+          final position = stable?.points[keypoint.name] ?? keypoint.position;
           if (!keypoint.valid || position == null) continue;
           final point = mapper.point(position.x, position.y);
           if (point == null) continue;
@@ -150,10 +167,14 @@ class VisionOverlayScene {
 
 class VisionPoseOverlay extends StatelessWidget {
   const VisionPoseOverlay(
-      {super.key, required this.controller, required this.options});
+      {super.key,
+      required this.controller,
+      required this.options,
+      required this.stabilizer});
 
   final VisionSessionController controller;
   final ValueNotifier<VisionOverlayOptions> options;
+  final VisionPoseStabilizer stabilizer;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -163,18 +184,21 @@ class VisionPoseOverlay extends StatelessWidget {
                 child: RepaintBoundary(
                     child: CustomPaint(
                         painter: VisionOverlayPainter(controller, value,
-                            MediaQuery.devicePixelRatioOf(context)))))
+                            MediaQuery.devicePixelRatioOf(context),
+                            stabilizer: stabilizer))))
             : const SizedBox.shrink(),
       );
 }
 
 class VisionOverlayPainter extends CustomPainter {
-  VisionOverlayPainter(this.controller, this.options, this.dpr)
+  VisionOverlayPainter(this.controller, this.options, this.dpr,
+      {this.stabilizer})
       : super(repaint: controller);
 
   final VisionSessionController controller;
   final VisionOverlayOptions options;
   final double dpr;
+  final VisionPoseStabilizer? stabilizer;
 
   VisionOverlayScene? scene(Size size) => VisionOverlayScene.project(
         sessionId: controller.sessionId,
@@ -183,6 +207,7 @@ class VisionOverlayPainter extends CustomPainter {
         size: size,
         dpr: dpr,
         options: options,
+        display: stabilizer?.displayFor(controller.result),
       );
 
   @override
@@ -234,5 +259,6 @@ class VisionOverlayPainter extends CustomPainter {
   bool shouldRepaint(VisionOverlayPainter oldDelegate) =>
       oldDelegate.controller != controller ||
       oldDelegate.options != options ||
-      oldDelegate.dpr != dpr;
+      oldDelegate.dpr != dpr ||
+      oldDelegate.stabilizer != stabilizer;
 }

@@ -131,15 +131,30 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                             onSelected: (value) =>
                                 set(options.copyWith(names: value))),
                         TextButton(
-                            onPressed: () => set(const VisionOverlayOptions(
-                                boxes: true,
-                                points: true,
-                                skeleton: true,
-                                names: true)),
-                            child: const Text('全开')),
+                            onPressed: () => set(options.copyWith(
+                                boxes: true, points: true, skeleton: true)),
+                            child: const Text('开启框点骨骼')),
                         TextButton(
                             onPressed: () => set(const VisionOverlayOptions()),
                             child: const Text('全关')),
+                        ChoiceChip(
+                            label: const Text('原始识别'),
+                            selected: !options.stable,
+                            showCheckmark: false,
+                            onSelected: (_) =>
+                                set(options.copyWith(stable: false))),
+                        ChoiceChip(
+                            label: const Text('稳定显示'),
+                            selected: options.stable,
+                            showCheckmark: false,
+                            onSelected: (_) =>
+                                set(options.copyWith(stable: true))),
+                        FilterChip(
+                            label: const Text('紧凑诊断'),
+                            selected: options.compact,
+                            showCheckmark: false,
+                            onSelected: (value) =>
+                                set(options.copyWith(compact: value))),
                       ]);
                     },
                   ),
@@ -191,6 +206,55 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
             ],
           ),
         ),
+      );
+}
+
+class VisionCompactDiagnostics extends StatelessWidget {
+  const VisionCompactDiagnostics({super.key, required this.controller});
+
+  final VisionSessionController controller;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: Align(
+            alignment: Alignment.centerLeft,
+            child: ListenableBuilder(
+              listenable: controller,
+              builder: (_, __) {
+                final hz = controller.receivedHz;
+                final personCount = controller.personCount;
+                final message = switch (controller.model) {
+                  VisionState.uninitialized => '等待模型',
+                  VisionState.loading => '模型加载中',
+                  VisionState.unsupported => '设备不支持',
+                  VisionState.initFailed => '模型初始化失败',
+                  VisionState.stopped => '视觉已停止',
+                  VisionState.ready => switch (controller.phase) {
+                      VisionResultPhase.waiting => '等待结果',
+                      VisionResultPhase.expired => '结果已过期',
+                      VisionResultPhase.failed => '推理失败',
+                      VisionResultPhase.noPerson => '未检测到人物',
+                      VisionResultPhase.person ||
+                      VisionResultPhase.partial =>
+                        '${controller.phase == VisionResultPhase.partial ? '部分识别' : '$personCount人'}'
+                            ' · ${controller.validPointCount}点'
+                            '${hz == null ? '' : ' · ${hz.toStringAsFixed(1)}Hz'}',
+                    },
+                };
+                return DecoratedBox(
+                    decoration: BoxDecoration(
+                        color: const Color(0xB0202020),
+                        borderRadius: BorderRadius.circular(12)),
+                    child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 4),
+                        child: Text(message,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 11, color: Colors.white))));
+              },
+            )),
       );
 }
 

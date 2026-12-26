@@ -8,7 +8,9 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
 import '../vision/vision_diagnostics_panel.dart';
+import '../vision/vision_event.dart';
 import '../vision/vision_pose_overlay.dart';
+import '../vision/vision_pose_stabilizer.dart';
 import '../vision/vision_session_controller.dart';
 import '../works/work_store.dart';
 import '../works/work_gallery_page.dart';
@@ -55,6 +57,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   int _cameraGeneration = 0;
   final _controls = CameraControls();
   final _vision = VisionSessionController();
+  final _stabilizer = VisionPoseStabilizer();
   final _visionOptions = ValueNotifier(const VisionOverlayOptions());
   final _previewLayout = GlobalKey();
   bool _visionOpen = false;
@@ -247,12 +250,26 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   @override
   void initState() {
     super.initState();
+    if (kDebugMode) {
+      _vision.addListener(_updatePoseDisplay);
+      _visionOptions.addListener(_updatePoseDisplay);
+    }
     _filters = widget.filterController ?? FilterController();
     _filters.addListener(_filterChanged);
     WidgetsBinding.instance.addObserver(this);
     _requestPermission();
     _restoreRecent();
     _loadFilterChoices();
+  }
+
+  void _updatePoseDisplay() {
+    _stabilizer.update(_vision.result,
+        enabled: _visionOptions.value.stable,
+        clearReason: _vision.model == VisionState.stopped
+            ? 'stopped'
+            : _vision.geometry == null
+                ? 'sessionOrGeometryChanged'
+                : _vision.phase.name);
   }
 
   Future<void> _loadFilterChoices() async {
@@ -745,11 +762,13 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
             size: size,
             dpr: MediaQuery.devicePixelRatioOf(context),
             options: options,
+            display: _stabilizer.displayFor(_vision.result),
           );
     List<double> edges(Rect rect) =>
         [rect.left, rect.top, rect.right, rect.bottom];
     return {
       'options': options.toJson(),
+      'stability': _stabilizer.diagnostics(_vision.result),
       'previewLogicalSize': size == null ? null : [size.width, size.height],
       'previewSizePx': geometry == null
           ? null
@@ -874,7 +893,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                   if (kDebugMode)
                     Positioned.fill(
                         child: VisionPoseOverlay(
-                            controller: _vision, options: _visionOptions)),
+                            controller: _vision,
+                            options: _visionOptions,
+                            stabilizer: _stabilizer)),
                   Positioned.fill(
                       child: LayoutBuilder(
                           builder: (context, constraints) => GestureDetector(
@@ -962,6 +983,16 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                   onPressed: () => setState(() => _visionOpen = !_visionOpen),
                   child: const Icon(Icons.monitor_heart_outlined))),
         if (kDebugMode && _visionOpen) _visionPanel(),
+        if (kDebugMode)
+          Positioned(
+              top: 17,
+              left: 120,
+              right: 112,
+              child: ValueListenableBuilder(
+                  valueListenable: _visionOptions,
+                  builder: (_, options, __) => options.compact
+                      ? VisionCompactDiagnostics(controller: _vision)
+                      : const SizedBox.shrink())),
         Positioned(
             top: 8,
             left: 12,
