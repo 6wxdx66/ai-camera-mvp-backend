@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'package:photo_app/works/work_review_page.dart';
 import 'package:photo_app/works/work_gallery_page.dart';
 import 'package:photo_app/editor/photo_editor_page.dart';
+import 'package:photo_app/vision/vision_pose_overlay.dart';
 
 Map<String, dynamic> ack(Map<String, dynamic> v) => {
       ...v,
@@ -162,6 +163,124 @@ void main() {
       };
 
   testWidgets(
+      'pose overlay shares preview bounds, preserves taps and clears with vision state',
+      (tester) async {
+    granted = true;
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(920, 600));
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData')
+        copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    Future<void> send(Object event) async {
+      sendCameraEvent(tester, event);
+      await tester.pump();
+    }
+
+    final surface = find.byKey(const ValueKey('preview-focus-surface'));
+    final paint = find.byWidgetPredicate((widget) =>
+        widget is CustomPaint && widget.painter is VisionOverlayPainter);
+    VisionOverlayScene? scene() =>
+        (tester.widget<CustomPaint>(paint).painter as VisionOverlayPainter)
+            .scene(tester.getSize(paint));
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 16; i++) {
+      await tester.pump();
+    }
+    expect(paint, findsNothing);
+    final view = tester.getRect(surface);
+    expect(view.left, greaterThan(0));
+    final w = (view.width * tester.view.devicePixelRatio).round();
+    final h = (view.height * tester.view.devicePixelRatio).round();
+    final geometry = visionEvent(10, 'test-1', 2)
+      ..['previewSizePx'] = [w, h]
+      ..['contentRectPx'] = [0, 10, w, h - 10]
+      ..['toPreviewPx'] = [w, 0, 0, 0, h, 0, 0, 0, 1];
+    await send(visionEvent(0, 'test-1', 1));
+    await send(geometry);
+    await send(visionEvent(4, 'test-1', 3));
+    await tester.tap(find.byTooltip('AI视觉诊断'));
+    await tester.pump();
+    await tester.tap(find.text('人体框'));
+    await tester.pump();
+    await tester.tap(find.text('关键点'));
+    await tester.pump();
+    expect(tester.getRect(paint), view);
+    expect(scene()!.subjects.single.points.length, 2);
+    await tester.tap(find.byTooltip('复制视觉诊断'));
+    await tester.pump();
+    final overlay = (jsonDecode(copied!) as Map)['overlay'] as Map;
+    expect(overlay['geometryId'], 1);
+    expect(overlay['drawnSubjectCount'], 1);
+    expect(overlay['drawnPointCount'], 2);
+    expect(overlay['visibleLogicalRect'][1], greaterThan(0));
+    await tester.tap(find.byTooltip('关闭视觉诊断'));
+    await tester.pump();
+    expect(scene()!.subjects, hasLength(1));
+    await tester.tapAt(view.center);
+    await tester.pump();
+    expect(focusCalls, hasLength(1));
+    await send(visionEvent(5, 'test-1', 4, frame: 8));
+    expect(scene()!.subjects, hasLength(1));
+    await send(visionEvent(2, 'test-1', 5, frame: 7));
+    expect(scene()!.subjects, isEmpty);
+    await send(visionEvent(4, 'test-1', 6, frame: 9));
+    expect(scene()!.subjects, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(scene()!.subjects, isEmpty);
+    await send(visionEvent(4, 'test-1', 7, frame: 10));
+    await send({...geometry, 'geometryId': 2, 'eventSeq': 8});
+    expect(scene()!.subjects, isEmpty);
+    await send(visionEvent(4, 'test-1', 9, geometry: 2, frame: 11));
+    expect(scene()!.subjects, hasLength(1));
+    await send({'previewRecovering': true, 'sessionId': 'test-1'});
+    expect(scene(), isNull);
+    expect(viewCreates, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+      'diagnostic header remains actionable on compact portrait and landscape',
+      (tester) async {
+    granted = true;
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(320, 510));
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 12; i++) {
+      await tester.pump();
+    }
+    await tester.tap(find.byTooltip('AI视觉诊断'));
+    await tester.pump();
+    for (final size in [
+      const Size(320, 510),
+      const Size(600, 300),
+      const Size(480, 260)
+    ]) {
+      await tester.binding.setSurfaceSize(size);
+      for (var i = 0; i < 15; i++) {
+        await tester.pump();
+      }
+      expect(find.byTooltip('复制视觉诊断').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('关闭视觉诊断').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('拍照').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('切换镜头').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(find.byTooltip('关闭视觉诊断'));
+    await tester.pump();
+    expect(find.byTooltip('关闭视觉诊断'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
       'early vision handshake and private debug clipboard use a single camera subscription',
       (tester) async {
     granted = true;
@@ -198,8 +317,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('部分识别'), findsOneWidget);
     expect(find.textContaining('人数 1 · 有效点 2'), findsOneWidget);
-    final copy = find.text('复制视觉诊断');
-    await tester.scrollUntilVisible(copy, 40);
+    final copy = find.byTooltip('复制视觉诊断');
     await tester.tap(copy);
     await tester.pump();
     final json = jsonDecode(copied!) as Map;
@@ -210,7 +328,7 @@ void main() {
     expect(copied, isNot(contains('secret.jpg')));
     await tester.tap(find.byTooltip('关闭视觉诊断'));
     await tester.pump();
-    expect(find.text('复制视觉诊断'), findsNothing);
+    expect(find.byTooltip('复制视觉诊断'), findsNothing);
     sendCameraEvent(tester, {'type': 'vision.result', 'version': 1});
     await tester.pump();
     sendCameraEvent(tester, visionEvent(6, 'live', 4, frame: 4));

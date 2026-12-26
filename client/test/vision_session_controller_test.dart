@@ -67,6 +67,10 @@ void main() {
     expect(v.phase, VisionResultPhase.expired);
     expect(v.personCount, isNull);
     expect(v.diagnostics()['currentResult'], isNull);
+    final counts = v.diagnostics()['counts'] as Map;
+    expect(counts['expiredByTimer'], 1);
+    expect(counts['expiredOnArrival'], 0);
+    expect(counts['expired'], 1);
     v.dispose();
   });
 
@@ -180,6 +184,8 @@ void main() {
     expect((json['counts'] as Map)['unsupportedVersion'], 1);
     expect((json['counts'] as Map)['malformed'], 1);
     expect((json['counts'] as Map)['expired'], 1);
+    expect((json['counts'] as Map)['expiredOnArrival'], 1);
+    expect((json['counts'] as Map)['expiredByTimer'], 0);
     expect((json['timeBasis'] as Map)['channelDelayMs'], isNull);
     v.dispose();
   });

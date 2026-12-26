@@ -37,7 +37,8 @@ class VisionSessionController extends ChangeNotifier {
   VisionState _model = VisionState.uninitialized;
   VisionResultPhase _phase = VisionResultPhase.waiting;
   String? _errorCode;
-  int _malformed = 0, _unsupported = 0, _stale = 0, _expired = 0, _failures = 0;
+  int _malformed = 0, _unsupported = 0, _stale = 0, _failures = 0;
+  int _expiredOnArrival = 0, _expiredByTimer = 0;
 
   String? get sessionId => _sessionId;
   VisionState get model => _model;
@@ -241,7 +242,7 @@ class VisionSessionController extends ChangeNotifier {
     _samples.addLast((received, event.inferenceMs!));
     if (_samples.length > 40) _samples.removeFirst();
     if (remaining <= Duration.zero) {
-      _expired++;
+      _expiredOnArrival++;
       // A successful empty frame also invalidates a previous person.
       if (event.subjects!.isEmpty) {
         _lastResultFrame = event.frameId;
@@ -263,7 +264,7 @@ class VisionSessionController extends ChangeNotifier {
             ? VisionResultPhase.noPerson
             : VisionResultPhase.person;
     _expiry = Timer(remaining, () {
-      _expired++;
+      _expiredByTimer++;
       _clearResult(VisionResultPhase.expired);
       notifyListeners();
     });
@@ -279,7 +280,7 @@ class VisionSessionController extends ChangeNotifier {
 
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
-        'buildStage': 'W05.2',
+        'buildStage': 'W05.3-A',
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
@@ -302,7 +303,9 @@ class VisionSessionController extends ChangeNotifier {
           'malformed': _malformed,
           'unsupportedVersion': _unsupported,
           'staleOrOutOfOrder': _stale,
-          'expired': _expired,
+          'expired': _expiredOnArrival + _expiredByTimer,
+          'expiredOnArrival': _expiredOnArrival,
+          'expiredByTimer': _expiredByTimer,
           'inferenceFailed': _failures,
         },
         'timeBasis': {

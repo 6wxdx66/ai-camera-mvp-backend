@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
 import '../vision/vision_diagnostics_panel.dart';
+import '../vision/vision_pose_overlay.dart';
 import '../vision/vision_session_controller.dart';
 import '../works/work_store.dart';
 import '../works/work_gallery_page.dart';
@@ -54,6 +55,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   int _cameraGeneration = 0;
   final _controls = CameraControls();
   final _vision = VisionSessionController();
+  final _visionOptions = ValueNotifier(const VisionOverlayOptions());
+  final _previewLayout = GlobalKey();
   bool _visionOpen = false;
   bool _controlsBusy = false;
   String? _expandedControl;
@@ -667,6 +670,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_cancelCameraEvents());
     _vision.dispose();
+    _visionOptions.dispose();
     unawaited(CameraBridge.stop().catchError((Object _) {}));
     super.dispose();
   }
@@ -727,6 +731,82 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     );
   }
 
+  Map<String, Object?> _overlayDiagnostics() {
+    final view = _previewLayout.currentContext?.findRenderObject();
+    final size = view is RenderBox && view.hasSize ? view.size : null;
+    final geometry = _vision.geometry;
+    final options = _visionOptions.value;
+    final projection = size == null
+        ? null
+        : VisionOverlayScene.project(
+            sessionId: _vision.sessionId,
+            geometry: geometry,
+            result: _vision.result,
+            size: size,
+            dpr: MediaQuery.devicePixelRatioOf(context),
+            options: options,
+          );
+    List<double> edges(Rect rect) =>
+        [rect.left, rect.top, rect.right, rect.bottom];
+    return {
+      'options': options.toJson(),
+      'previewLogicalSize': size == null ? null : [size.width, size.height],
+      'previewSizePx': geometry == null
+          ? null
+          : [geometry.previewSizePx.width, geometry.previewSizePx.height],
+      'geometryId': projection == null ? null : geometry?.geometryId,
+      'visibleLogicalRect':
+          projection == null ? null : edges(projection.visible),
+      'drawnSubjectCount': projection?.subjects.length ?? 0,
+      'drawnPointCount': options.points
+          ? projection?.subjects.fold<int>(
+                  0, (count, subject) => count + subject.points.length) ??
+              0
+          : 0,
+      'subjects': projection?.subjects
+          .map((subject) => {
+                'box': subject.box == null ? null : edges(subject.box!),
+                'boxSource':
+                    subject.box == null ? null : subject.boxSource?.name,
+                'points': subject.points.map(
+                    (name, offset) => MapEntry(name, [offset.dx, offset.dy])),
+                'boneCount': subject.bones.length,
+              })
+          .toList(),
+    };
+  }
+
+  Widget _visionPanel() => Positioned.fill(
+        top: 58,
+        bottom: 112,
+        left: 12,
+        right: 12,
+        child: LayoutBuilder(builder: (context, constraints) {
+          final dockLeft = _orientation == Orientation.landscape &&
+              constraints.maxWidth >= 426;
+          final width = dockLeft
+              ? ((constraints.maxWidth - 218) / 2).clamp(0.0, 250.0)
+              : (constraints.maxWidth - 104).clamp(0.0, 350.0);
+          return Padding(
+            padding: EdgeInsets.only(bottom: dockLeft ? 0 : 88),
+            child: Align(
+              alignment: dockLeft ? Alignment.topLeft : Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: width, maxHeight: 285),
+                child: VisionDiagnosticsPanel(
+                  controller: _vision,
+                  overlayOptions: _visionOptions,
+                  overlayDiagnostics: _overlayDiagnostics,
+                  onClose: () => setState(() => _visionOpen = false),
+                  lens: _controls.lens,
+                  aspectRatio: _controls.aspectRatio,
+                ),
+              ),
+            ),
+          );
+        }),
+      );
+
   Widget _buildBody() {
     final viewEpoch = _viewEpoch;
     if (_inAnalysis) return const SizedBox.expand();
@@ -777,7 +857,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                         : _controls.aspectRatio == '16:9'
                             ? 9 / 16
                             : 3 / 4),
-                child: Stack(fit: StackFit.expand, children: [
+                child:
+                    Stack(key: _previewLayout, fit: StackFit.expand, children: [
                   AndroidView(
                     key: ValueKey('camera-preview-$viewEpoch'),
                     viewType: 'guangji/camera_preview',
@@ -790,6 +871,10 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                       });
                     },
                   ),
+                  if (kDebugMode)
+                    Positioned.fill(
+                        child: VisionPoseOverlay(
+                            controller: _vision, options: _visionOptions)),
                   Positioned.fill(
                       child: LayoutBuilder(
                           builder: (context, constraints) => GestureDetector(
@@ -876,26 +961,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                   tooltip: 'AI视觉诊断',
                   onPressed: () => setState(() => _visionOpen = !_visionOpen),
                   child: const Icon(Icons.monitor_heart_outlined))),
-        if (kDebugMode && _visionOpen)
-          Positioned.fill(
-            top: 58,
-            bottom: 202,
-            left: 73,
-            right: 73,
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: 330, maxHeight: 250),
-                child: VisionDiagnosticsPanel(
-                  controller: _vision,
-                  onClose: () => setState(() => _visionOpen = false),
-                  lens: _controls.lens,
-                  aspectRatio: _controls.aspectRatio,
-                ),
-              ),
-            ),
-          ),
+        if (kDebugMode && _visionOpen) _visionPanel(),
         Positioned(
             top: 8,
             left: 12,

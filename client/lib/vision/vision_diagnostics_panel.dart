@@ -5,17 +5,22 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'vision_event.dart';
+import 'vision_pose_overlay.dart';
 import 'vision_session_controller.dart';
 
 class VisionDiagnosticsPanel extends StatefulWidget {
   const VisionDiagnosticsPanel(
       {super.key,
       required this.controller,
+      required this.overlayOptions,
+      required this.overlayDiagnostics,
       required this.onClose,
       required this.lens,
       required this.aspectRatio});
 
   final VisionSessionController controller;
+  final ValueNotifier<VisionOverlayOptions> overlayOptions;
+  final Map<String, Object?> Function() overlayDiagnostics;
   final VoidCallback onClose;
   final String lens, aspectRatio;
 
@@ -43,6 +48,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
   Future<void> _copy() async {
     final data = widget.controller.diagnostics();
     data['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio};
+    data['overlay'] = widget.overlayDiagnostics();
     final clipboard =
         ClipboardData(text: const JsonEncoder.withIndent('  ').convert(data));
     var message = '视觉诊断已复制';
@@ -63,18 +69,30 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
         borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(children: [
                 const Expanded(
                     child: Text('AI视觉诊断',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             color: Colors.white, fontWeight: FontWeight.bold))),
                 IconButton(
+                    onPressed: _copy,
+                    tooltip: '复制视觉诊断',
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints.tightFor(width: 40, height: 44),
+                    icon: const Icon(Icons.content_copy, color: Colors.white)),
+                IconButton(
                     onPressed: widget.onClose,
                     tooltip: '关闭视觉诊断',
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints.tightFor(width: 40, height: 44),
                     icon: const Icon(Icons.close, color: Colors.white)),
               ]),
               Flexible(
@@ -82,6 +100,49 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                 shrinkWrap: true,
                 primary: false,
                 children: [
+                  ValueListenableBuilder(
+                    valueListenable: widget.overlayOptions,
+                    builder: (_, options, __) {
+                      void set(VisionOverlayOptions value) =>
+                          widget.overlayOptions.value = value;
+                      return Wrap(spacing: 4, children: [
+                        FilterChip(
+                            label: const Text('人体框'),
+                            showCheckmark: false,
+                            selected: options.boxes,
+                            onSelected: (value) =>
+                                set(options.copyWith(boxes: value))),
+                        FilterChip(
+                            label: const Text('关键点'),
+                            showCheckmark: false,
+                            selected: options.points,
+                            onSelected: (value) =>
+                                set(options.copyWith(points: value))),
+                        FilterChip(
+                            label: const Text('骨骼'),
+                            showCheckmark: false,
+                            selected: options.skeleton,
+                            onSelected: (value) =>
+                                set(options.copyWith(skeleton: value))),
+                        FilterChip(
+                            label: const Text('点名称'),
+                            showCheckmark: false,
+                            selected: options.names,
+                            onSelected: (value) =>
+                                set(options.copyWith(names: value))),
+                        TextButton(
+                            onPressed: () => set(const VisionOverlayOptions(
+                                boxes: true,
+                                points: true,
+                                skeleton: true,
+                                names: true)),
+                            child: const Text('全开')),
+                        TextButton(
+                            onPressed: () => set(const VisionOverlayOptions()),
+                            child: const Text('全关')),
+                      ]);
+                    },
+                  ),
                   ListenableBuilder(
                       listenable: widget.controller,
                       builder: (_, __) {
@@ -125,10 +186,6 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                                     fontSize: 12,
                                     height: 1.4)));
                       }),
-                  Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                          onPressed: _copy, child: const Text('复制视觉诊断'))),
                 ],
               )),
             ],
