@@ -139,6 +139,7 @@ final class VisionResultEvent extends VisionEvent {
     Iterable<VisionSubject>? subjects,
     this.capturedAtMs,
     this.inferenceMs,
+    this.performance = const {},
     this.error,
   }) : subjects = subjects == null ? null : List.unmodifiable(subjects);
 
@@ -151,6 +152,7 @@ final class VisionResultEvent extends VisionEvent {
   /// An empty list is an analyzed frame with no subjects. Null is no result.
   final List<VisionSubject>? subjects;
   final double? inferenceMs;
+  final Map<String, int> performance;
   final VisionError? error;
 }
 

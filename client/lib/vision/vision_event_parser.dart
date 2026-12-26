@@ -174,6 +174,23 @@ VisionResultEvent _result(_Field root, VisionEventHeader header) {
     root['capturedAtMs'].invalid(VisionParseIssue.inconsistent);
   }
   final inference = root['inferenceMs'];
+  final rawPerformance = root['performance'].value;
+  const timingKeys = [
+    'preprocessMs',
+    'pendingWaitMs',
+    'ageAtInferenceStartMs',
+    'callbackDispatchMs',
+    'pendingReplacedCount',
+    'droppedBeforeInferenceCount',
+    'droppedStaleGeometryCount',
+  ];
+  final performance = <String, int>{};
+  if (rawPerformance is Map) {
+    for (final key in timingKeys) {
+      final value = rawPerformance[key];
+      if (value is int && value >= 0) performance[key] = value;
+    }
+  }
   final error = root['error'];
   return VisionResultEvent(
     header,
@@ -190,6 +207,7 @@ VisionResultEvent _result(_Field root, VisionEventHeader header) {
     error: status == VisionResultStatus.inferenceFailed
         ? _error(error)
         : error.optional(_error),
+    performance: Map.unmodifiable(performance),
   );
 }
 

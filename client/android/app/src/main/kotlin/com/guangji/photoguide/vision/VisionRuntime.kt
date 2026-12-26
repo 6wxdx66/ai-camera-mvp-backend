@@ -35,9 +35,11 @@ class VisionRuntime(
     private val onEvent: (Map<String, Any?>) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val mainExecutor = Executor { command -> mainHandler.post(command) }
     private val publisher = VisionEventPublisher(sessionId)
     private val frameCounter = AtomicInteger(0)
+    private val pendingReplaced = AtomicInteger(0)
+    private val droppedBeforeInference = AtomicInteger(0)
+    private val droppedStaleGeometry = AtomicInteger(0)
     private val detectorOptions: PoseDetectorOptions by lazy {
         PoseDetectorOptions.Builder()
             .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
@@ -86,6 +88,7 @@ class VisionRuntime(
         val geometry: VisionGeometrySnapshot,
         val frameId: Int,
         val receivedAtMs: Long,
+        val preparedAtMs: Long,
         val previewStamp: PreviewStamp,
         val imageWidth: Int,
         val imageHeight: Int,
@@ -198,18 +201,24 @@ class VisionRuntime(
             mainHandler.post { publishPreprocessFailure(geometry, view, frameId, receivedAt) }
             return
         }
+        val preparedAt = SystemClock.elapsedRealtime()
         synchronized(mailbox) {
             if (!active || preview !== view) {
+                if (active) droppedStaleGeometry.incrementAndGet()
                 recycle(bitmap)
                 return
             }
-            pending?.bitmap?.let(::recycle)
+            pending?.bitmap?.let {
+                pendingReplaced.incrementAndGet()
+                recycle(it)
+            }
             pending =
                 PendingFrame(
                     bitmap = bitmap,
                     geometry = geometry,
                     frameId = frameId,
                     receivedAtMs = receivedAt,
+                    preparedAtMs = preparedAt,
                     previewStamp = view,
                     imageWidth = bitmap.width,
                     imageHeight = bitmap.height,
@@ -229,6 +238,7 @@ class VisionRuntime(
             drainPosted = false
             val next = pending ?: return
             if (!active || next.previewStamp !== preview || next.frameId <= lastPublishedFrame) {
+                if (active && next.previewStamp !== preview) droppedStaleGeometry.incrementAndGet()
                 pending = null
                 recycle(next.bitmap)
                 return
@@ -260,8 +270,13 @@ class VisionRuntime(
             recycle(frame.bitmap)
             return
         }
-        inFlight = true
         val startedAt = SystemClock.elapsedRealtime()
+        if (!visionFrameCanStart(frame.receivedAtMs, startedAt)) {
+            droppedBeforeInference.incrementAndGet()
+            recycle(frame.bitmap)
+            return
+        }
+        inFlight = true
         val inputImage = try {
             InputImage.fromBitmap(frame.bitmap, 0)
         } catch (_: Throwable) {
@@ -274,7 +289,15 @@ class VisionRuntime(
             finishBeforeTask(frame, startedAt, "INFERENCE_FAILED", "ML Kit pose task failed")
             return
         }
-        task.addOnCompleteListener(mainExecutor) { completed ->
+        var callbackDispatchMs = 0L
+        val measuredExecutor = Executor { command ->
+            val queuedAt = SystemClock.elapsedRealtime()
+            mainHandler.post {
+                callbackDispatchMs = SystemClock.elapsedRealtime() - queuedAt
+                command.run()
+            }
+        }
+        task.addOnCompleteListener(measuredExecutor) { completed ->
             try {
                 // A queued newer crop may supersede this frame before its drain runs.
                 val next = synchronized(mailbox) { pending }
@@ -283,7 +306,13 @@ class VisionRuntime(
                 ) {
                     ensureGeometry(next.geometry)
                 }
-                if (!isCurrent(frame)) return@addOnCompleteListener
+                if (!isCurrent(frame)) {
+                    if (active && (preview !== frame.previewStamp ||
+                        currentGeometry?.geometryId != frame.geometry.geometryId)) {
+                        droppedStaleGeometry.incrementAndGet()
+                    }
+                    return@addOnCompleteListener
+                }
                 if (!completed.isSuccessful) {
                     publishInferenceFailure(frame, startedAt, "INFERENCE_FAILED", "ML Kit pose task failed")
                     return@addOnCompleteListener
@@ -299,7 +328,15 @@ class VisionRuntime(
                     status = status,
                     subjects = subjects,
                     inferenceMs = (completedAt - startedAt).toDouble(),
-                ))
+                ) + ("performance" to mapOf(
+                    "preprocessMs" to frame.preparedAtMs - frame.receivedAtMs,
+                    "pendingWaitMs" to startedAt - frame.preparedAtMs,
+                    "ageAtInferenceStartMs" to startedAt - frame.receivedAtMs,
+                    "callbackDispatchMs" to callbackDispatchMs,
+                    "pendingReplacedCount" to pendingReplaced.get(),
+                    "droppedBeforeInferenceCount" to droppedBeforeInference.get(),
+                    "droppedStaleGeometryCount" to droppedStaleGeometry.get(),
+                )))
             } catch (_: Exception) {
                 publishInferenceFailure(frame, startedAt, "INFERENCE_FAILED", "Pose output processing failed")
             } finally {
@@ -405,12 +442,9 @@ class VisionRuntime(
                 owned = next
             }
             val crop = image.cropRect
-            replace(Bitmap.createBitmap(owned, crop.left, crop.top, crop.width(), crop.height()))
             val rotation = image.imageInfo.rotationDegrees
-            if (rotation != 0) {
-                val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                replace(Bitmap.createBitmap(owned, 0, 0, owned.width, owned.height, matrix, true))
-            }
+            val matrix = if (rotation == 0) null else Matrix().apply { postRotate(rotation.toFloat()) }
+            replace(Bitmap.createBitmap(owned, crop.left, crop.top, crop.width(), crop.height(), matrix, true))
             return owned
         } catch (error: Throwable) {
             recycle(owned)

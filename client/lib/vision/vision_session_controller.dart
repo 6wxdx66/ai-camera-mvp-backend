@@ -33,6 +33,8 @@ class VisionSessionController extends ChangeNotifier {
   final Duration Function() _elapsed;
   final _pending = Queue<(VisionEvent, Duration)>();
   final _samples = Queue<(Duration, double)>();
+  final _nativeAges = Queue<int>();
+  Map<String, Object?>? _latestPerformance;
   Timer? _expiry;
   String? _sessionId;
   bool _binding = false;
@@ -124,6 +126,8 @@ class VisionSessionController extends ChangeNotifier {
     _clearResult();
     _pending.clear();
     _samples.clear();
+    _nativeAges.clear();
+    _latestPerformance = null;
     _sessionId = null;
     _sessionStartedAt = null;
     _binding = false;
@@ -279,6 +283,13 @@ class VisionSessionController extends ChangeNotifier {
     final age = Duration(
         milliseconds: event.header.emittedAtMs - event.frameReceivedAtMs);
     final remaining = resultLifetime - age - (_elapsed() - received);
+    _nativeAges.addLast(age.inMilliseconds);
+    if (_nativeAges.length > 40) _nativeAges.removeFirst();
+    _latestPerformance = {
+      ..._timing(event),
+      'ageAtFlutterValidationMs':
+          age.inMilliseconds + (_elapsed() - received).inMilliseconds,
+    };
     _count(_VisionCount.successfulResultCount);
     _count(event.subjects!.isEmpty
         ? _VisionCount.noPersonResultCount
@@ -327,7 +338,7 @@ class VisionSessionController extends ChangeNotifier {
 
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
-        'buildStage': 'W05.3-B',
+        'buildStage': 'W05.3-B-R1',
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
@@ -347,6 +358,8 @@ class VisionSessionController extends ChangeNotifier {
         'receivedSuccessHz': receivedHz,
         'recentErrorCode': errorCode,
         'counts': _counts(_lifetimeCounts),
+        'latestPerformance': _latestPerformance,
+        'nativeReceiveToEmitWindowMs': _nativeAgeSummary(),
         'sessionStartedAtMonotonicMs': _sessionStartedAt?.inMilliseconds,
         'sessionDurationMs': _sessionStartedAt == null
             ? null
@@ -366,6 +379,19 @@ class VisionSessionController extends ChangeNotifier {
   void dispose() {
     _expiry?.cancel();
     super.dispose();
+  }
+
+  Map<String, int>? _nativeAgeSummary() {
+    if (_nativeAges.isEmpty) return null;
+    final sorted = _nativeAges.toList()..sort();
+    int percentile(double p) => sorted[(sorted.length * p).ceil() - 1];
+    return {
+      'sampleCount': sorted.length,
+      'p50': percentile(.5),
+      'p90': percentile(.9),
+      'p95': percentile(.95),
+      'max': sorted.last
+    };
   }
 }
 
@@ -424,6 +450,7 @@ Map<String, Object?> _timing(VisionResultEvent value) => {
       'emittedAtMs': value.header.emittedAtMs,
       'capturedAtMs': value.capturedAtMs,
       'inferenceMs': value.inferenceMs,
+      if (value.performance.isNotEmpty) 'performance': value.performance,
       'nativeReceiveToEmitMs':
           value.header.emittedAtMs - value.frameReceivedAtMs,
     };

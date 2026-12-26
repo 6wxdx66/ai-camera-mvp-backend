@@ -6,6 +6,58 @@ import 'package:photo_app/vision/vision_event.dart';
 import 'package:photo_app/vision/vision_session_controller.dart';
 
 void main() {
+  testWidgets(
+      'slow frames retain true age and never extend the active result timer',
+      (tester) async {
+    final origin = tester.binding.clock.now();
+    final v = VisionSessionController(
+        elapsed: () => tester.binding.clock.now().difference(origin));
+    final events = jsonDecode(
+            File('test/fixtures/w05_b1_native_events.json').readAsStringSync())
+        as List;
+    v.beginBinding();
+    v.dispatch(events[0]);
+    v.dispatch(events[1]);
+    v.confirmSession((events[0] as Map)['sessionId']);
+    var frame = 0;
+    for (final age in [60, 150, 300, 450, 700]) {
+      frame++;
+      final receipt = frame * 150;
+      v.dispatch({
+        ...events[4] as Map,
+        'frameId': frame,
+        'eventSeq': frame + 2,
+        'frameReceivedAtMs': receipt,
+        'completedAtMs': receipt + age,
+        'emittedAtMs': receipt + age,
+        'inferenceMs': age,
+        'performance': {
+          'preprocessMs': 10,
+          'pendingWaitMs': 5,
+          'ageAtInferenceStartMs': 15,
+          'privatePath': '/ignored'
+        }
+      });
+      if (age < 450) {
+        expect(v.result?.frameId, frame);
+      }
+    }
+    final diagnostic = v.diagnostics();
+    expect(diagnostic['nativeReceiveToEmitWindowMs'],
+        {'sampleCount': 5, 'p50': 300, 'p90': 700, 'p95': 700, 'max': 700});
+    final latest = diagnostic['latestPerformance'] as Map;
+    expect(latest['ageAtFlutterValidationMs'], 700);
+    expect(latest['performance'],
+        {'preprocessMs': 10, 'pendingWaitMs': 5, 'ageAtInferenceStartMs': 15});
+    expect((diagnostic['counts'] as Map)['expiredOnArrival'], 2);
+    expect(v.result?.frameId, 3);
+    await tester.pump(const Duration(milliseconds: 149));
+    expect(v.result?.frameId, 3);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(v.result, isNull);
+    expect((v.diagnostics()['counts'] as Map)['expiredByTimer'], 1);
+    v.dispose();
+  });
   final wire = jsonDecode(
           File('test/fixtures/w05_b1_native_events.json').readAsStringSync())
       as List;

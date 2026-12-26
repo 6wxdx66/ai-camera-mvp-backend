@@ -213,7 +213,7 @@ void main() {
     await tester.pump();
     expect(tester.getRect(paint), view);
     expect(scene()!.subjects.single.points.length, 2);
-    await tester.tap(find.byTooltip('复制视觉诊断'));
+    await tester.tap(find.byTooltip('复制AI视觉诊断'));
     await tester.pump();
     final overlay = (jsonDecode(copied!) as Map)['overlay'] as Map;
     expect(overlay['geometryId'], 1);
@@ -267,7 +267,7 @@ void main() {
       for (var i = 0; i < 15; i++) {
         await tester.pump();
       }
-      expect(find.byTooltip('复制视觉诊断').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('复制AI视觉诊断').hitTestable(), findsOneWidget);
       expect(find.byTooltip('关闭视觉诊断').hitTestable(), findsOneWidget);
       expect(find.byTooltip('拍照').hitTestable(), findsOneWidget);
       expect(find.byTooltip('切换镜头').hitTestable(), findsOneWidget);
@@ -317,7 +317,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('部分识别'), findsOneWidget);
     expect(find.textContaining('人数 1 · 有效点 2'), findsOneWidget);
-    final copy = find.byTooltip('复制视觉诊断');
+    final copy = find.byTooltip('复制AI视觉诊断');
     await tester.tap(copy);
     await tester.pump();
     final json = jsonDecode(copied!) as Map;
@@ -340,7 +340,7 @@ void main() {
     expect(stableOverlay['stability']['pointDeltas']['nose'], [0, 0]);
     await tester.tap(find.byTooltip('关闭视觉诊断'));
     await tester.pump();
-    expect(find.byTooltip('复制视觉诊断'), findsNothing);
+    expect(find.byTooltip('复制AI视觉诊断'), findsNothing);
     expect(find.text('部分识别 · 2点'), findsOneWidget);
     await tester.tap(find.byTooltip('AI视觉诊断'));
     await tester.pump();

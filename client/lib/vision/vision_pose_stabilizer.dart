@@ -32,6 +32,12 @@ class VisionPoseStabilizer {
   Map<String, VisionPoint> _previousRaw = const {};
   VisionDisplayPose? _display;
   String? resetReason;
+  final _resetCounts = <String, int>{};
+
+  void _recordReset(String reason) {
+    resetReason = reason;
+    _resetCounts.update(reason, (count) => count + 1, ifAbsent: () => 1);
+  }
 
   VisionDisplayPose? displayFor(VisionResultEvent? raw) =>
       identical(_display?.raw, raw) ? _display : null;
@@ -73,7 +79,7 @@ class VisionPoseStabilizer {
     final reason = previous == null
         ? null
         : _historyRejection(previous.raw, raw, points, dt);
-    if (reason != null) resetReason = reason;
+    if (reason != null) _recordReset(reason);
     final stable = {
       for (final entry in points.entries)
         entry.key: previous != null && reason == null
@@ -84,7 +90,7 @@ class VisionPoseStabilizer {
     if (previous != null &&
         reason == null &&
         _previousRaw.keys.any((key) => !points.containsKey(key))) {
-      resetReason = 'pointLost';
+      _recordReset('pointLost');
     }
     final box = previous != null &&
             reason == null &&
@@ -151,7 +157,7 @@ class VisionPoseStabilizer {
     _seen = null;
     _display = null;
     _previousRaw = const {};
-    resetReason = reason;
+    _recordReset(reason);
   }
 
   Map<String, Object?> diagnostics(VisionResultEvent? raw) {
@@ -172,6 +178,7 @@ class VisionPoseStabilizer {
         'poseBoxMargin': poseBoxMargin,
       },
       'resetReason': resetReason,
+      'resetCounts': Map.of(_resetCounts),
       'space': 'upright_crop_normalized',
       'frameId': raw?.frameId,
       'geometryId': raw?.geometryId,

@@ -51,7 +51,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
     data['overlay'] = widget.overlayDiagnostics();
     final clipboard =
         ClipboardData(text: const JsonEncoder.withIndent('  ').convert(data));
-    var message = '视觉诊断已复制';
+    var message = '已复制AI视觉诊断';
     try {
       await Clipboard.setData(clipboard);
     } catch (_) {
@@ -82,7 +82,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                             color: Colors.white, fontWeight: FontWeight.bold))),
                 IconButton(
                     onPressed: _copy,
-                    tooltip: '复制视觉诊断',
+                    tooltip: '复制AI视觉诊断',
                     padding: EdgeInsets.zero,
                     constraints:
                         const BoxConstraints.tightFor(width: 40, height: 44),
