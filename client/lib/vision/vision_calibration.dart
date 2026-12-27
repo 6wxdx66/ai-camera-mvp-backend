@@ -152,6 +152,10 @@ Map<String, Object?> evaluateVisionCalibration({
       'analysisNormalized': [a.dx, a.dy],
       'analysisPx': [a.dx * pair.inputSize[0], a.dy * pair.inputSize[1]],
       'previewNormalized': [b.dx, b.dy],
+      'previewPx': [
+        b.dx * g.previewSizePx.width,
+        b.dy * g.previewSizePx.height
+      ],
       'predicted': [p.dx, p.dy],
       'reference': [q.dx, q.dy],
       'dx': delta.dx,
@@ -212,6 +216,8 @@ Map<String, Object?> evaluateVisionCalibration({
     'validPointCount': rows.length,
     'meanError': mean('normalizedError'),
     'maxError': maximum,
+    'worstMarker':
+        rows.firstWhere((row) => row['normalizedError'] == maximum)['marker'],
     'meanDx': mean('dx'),
     'meanDy': mean('dy'),
     'suspectedMirror': mirrored,
@@ -234,6 +240,7 @@ class VisionCalibrationStore {
 
   final Directory directory;
   File _file(String group) => File('${directory.path}/$group.json');
+  Directory get _history => Directory('${directory.path}/history');
 
   Future<Map<String, Map<String, Object?>>> load() async {
     final records = <String, Map<String, Object?>>{};
@@ -258,27 +265,67 @@ class VisionCalibrationStore {
 
   Future<void> save(Map<String, Object?> record) async {
     final group = record['group'];
+    final id = record['id'];
     if (group is! String ||
         !calibrationGroupIds.contains(group) ||
-        record['id'] is! String)
+        id is! String ||
+        id.isEmpty) {
       throw ArgumentError('Invalid calibration record');
-    if ((await load()).values.any((old) => old['id'] == record['id'])) {
+    }
+    final current = await load();
+    if (current.values.any((old) => old['id'] == id) ||
+        await _archiveFile(id).exists()) {
       throw StateError('Duplicate calibration ID');
     }
     await directory.create(recursive: true);
-    final destination = _file(group);
+    final previous = current[group];
+    if (previous != null) {
+      await _history.create(recursive: true);
+      final archive = _archiveFile(previous['id'] as String);
+      if (!await archive.exists()) await _write(archive, previous);
+    }
+    await _write(_file(group), record);
+  }
+
+  File _archiveFile(String id) =>
+      File('${_history.path}/${base64Url.encode(utf8.encode(id))}.json');
+
+  Future<void> _write(File destination, Map<String, Object?> record) async {
     final temporary = File('${destination.path}.tmp');
     await temporary.writeAsString(jsonEncode(record), flush: true);
     await temporary.rename(destination.path);
+  }
+
+  Future<List<Map<String, Object?>>> loadHistory() async {
+    if (!await _history.exists()) return const [];
+    final entries = await _history.list(followLinks: false).toList();
+    entries.sort((a, b) => a.path.compareTo(b.path));
+    final history = <Map<String, Object?>>[];
+    for (final entry in entries.whereType<File>()) {
+      if (!entry.path.endsWith('.json')) continue;
+      try {
+        final value = jsonDecode(await entry.readAsString());
+        if (value is Map<String, Object?> &&
+            value['id'] is String &&
+            calibrationGroupIds.contains(value['group'])) {
+          history.add(value);
+        }
+      } on FormatException {
+        // Leave damaged archive files in place.
+      }
+    }
+    return history;
   }
 }
 
 Map<String, Object?> calibrationReport(
         Map<String, Map<String, Object?>> records,
-        {String? group}) =>
+        {String? group,
+        List<Map<String, Object?>> history = const []}) =>
     {
       'protocolVersion': 1,
-      'stage': 'W05.4-A',
+      'stage': 'W05.4-A-R1',
+      'toolVersion': 2,
       'appVersion':
           const String.fromEnvironment('APP_VERSION', defaultValue: 'unknown'),
       'method': 'paired_static_frames_manual_centers',
@@ -291,5 +338,10 @@ Map<String, Object?> calibrationReport(
       'records': records.entries
           .where((e) => group == null || e.key == group)
           .map((e) => e.value)
+          .toList(),
+      'previousRecords': history
+          .where((e) => group == null || e['group'] == group)
+          .where(
+              (e) => !records.values.any((current) => current['id'] == e['id']))
           .toList(),
     };

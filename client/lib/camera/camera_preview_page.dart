@@ -309,6 +309,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
           isScrollControlled: true,
           builder: (_) => VisionCalibrationStart(
               records: records,
+              store: store,
               group: group,
               details: details,
               canCapture: geometry != null &&

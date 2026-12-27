@@ -778,3 +778,11 @@ Flutter 168/168、Android 原生 73/73，静态分析及 Debug 构建通过。�
 Debug 校准入口冻结实际 ML Kit 裁切转正输入与 PreviewView 独立读图。两张图各点 A–E，之后按 v1 矩阵计算局部像素误差，12 组数字报告保存在独立应用支持目录。标定要求手机及标尺固定。首轮让 B 试 G01、G04、G07，真实误差和截图读取效果待回执。拍照、相册、JPEG 校准及模型协议沿用已有实现。
 
 Flutter 175/175、Android 原生 74/74，静态分析、Debug 构建、v2 同证书及模型和滤镜资源检查通过。APK 为 `calibration/builds/w054-a-debug.apk`，SHA-256 `05BE4B9A17411B67F73F60933AD4A50D9FE6481DA54797653596504FA3C519DD`。见 [开发报告](W05_4A_GEOMETRY_CALIBRATION.md) 和 [B 手机手册](W05_4A_B_DEVICE_CHECK.md)。停在 W05.4-A，工作区未提交。
+
+## W05.4-A-R1 精确标注与首轮真机回执
+
+荣耀 X50i+ 首轮累计回执按采集 ID 去重，G01、G04、G07 的最大误差分别为 3.8398%、4.1369%、3.1322%。G04 五点全部超过 3%，旧结果截图的标注图约为 255×191 逻辑 px。现有数据不足以确认正式几何矩阵存在错误，也不足以确定人工点按是唯一原因。
+
+Debug 校准页增加横屏侧栏、全屏、1–8×缩放、平移、逐原图像素微调、单点及单帧修正。同双帧盲测保留独立记录，沿用真实预览 PNG 和最大误差 ≤3% 标准。原标尺可继续使用。先由 B 复测 G04 的两次独立标注，并按反馈决定是否复测 G01、G07。其余九组暂缓，真机误差仍待回传。 [开发报告](W05_4A_R1_CALIBRATION_PRECISION.md) · [B 手机手册](W05_4A_R1_B_DEVICE_CHECK.md)
+
+Flutter 181/181、Android 原生 74/74，静态分析、Debug 构建、v2 同证书和包内资源检查均通过。安装包为 [w054-a-r1-debug.apk](calibration/builds/w054-a-r1-debug.apk)，SHA-256 `C5B7EB9BDD28E2435ABBC407DD2E86B0694FB1F2855CB21DC5B7D28E3DAF38E9`。
