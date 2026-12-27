@@ -111,6 +111,20 @@ class CameraBridge(
             }
             "capture" -> capture(call, result)
             "setControls" -> setControls(call, result)
+            "captureVisionCalibration" -> if (!debugEnabled) result.notImplemented() else {
+                controller.requestVisionCalibration(
+                    call.argument<String>("sessionId"), call.argument<Int>("geometryId"),
+                ) { pair ->
+                    if (pair == null) result.error("CALIBRATION_FRAME_UNAVAILABLE", null, null)
+                    else result.success(pair)
+                }
+            }
+            "validateVisionCalibration" -> if (!debugEnabled) result.notImplemented() else {
+                result.success(controller.visionCalibrationMatches(
+                    call.argument<String>("sessionId"), call.argument<Int>("geometryId"),
+                    call.argument<Int>("displayRotationDegrees"),
+                ))
+            }
             "setFilter" -> setFilter(call, result)
             "getDiagnostics" -> result.success(if (debugEnabled) controller.diagnostics() +
                 mapOf("applySequence" to filterApplySequence, "lastValid" to controller.lastFilterRecipe().toMap()) else emptyMap<String, Any>())

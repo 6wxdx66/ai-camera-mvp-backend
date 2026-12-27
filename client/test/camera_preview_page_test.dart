@@ -144,6 +144,48 @@ void main() {
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
+  testWidgets(
+      'debug calibration cancels back to the same camera and keeps diagnostic controls',
+      (tester) async {
+    granted = true;
+    final root = Directory.systemTemp.createTempSync('calibration-cancel-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final ports =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    ports.setMockMethodCallHandler(paths, (_) async => root.path);
+    addTearDown(() => ports.setMockMethodCallHandler(paths, null));
+    await tester.pumpWidget(const MaterialApp(home: CameraPreviewPage()));
+    for (var i = 0; i < 14; i++) {
+      await tester.pump();
+    }
+    await tester.tap(find.byTooltip('AI视觉诊断'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('复制AI视觉诊断'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('坐标校准'), 45);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('坐标校准'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('返回取景'), findsOneWidget);
+    await tester.tap(find.text('返回取景'));
+    await tester.pumpAndSettle();
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pumpAndSettle();
+    expect(starts, 1);
+    expect(viewCreates, 1);
+    expect(
+        tester
+            .widget<FloatingActionButton>(find.byType(FloatingActionButton))
+            .onPressed,
+        isNotNull);
+    expect(find.byTooltip('复制点按坐标'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   void sendCameraEvent(WidgetTester tester, Object? event) {
     tester.binding.channelBuffers.push('guangji/camera/events',
         const StandardMethodCodec().encodeSuccessEnvelope(event), (_) {});

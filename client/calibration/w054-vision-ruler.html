@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>W05.4 坐标校准标尺</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #16181c; color: white; font: 16px system-ui, sans-serif; }
+  body { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  header { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 8px 16px; }
+  main { display: grid; place-items: center; padding: 12px; }
+  main:fullscreen { background: #16181c; }
+  img { display: block; width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+  button { padding: 7px 14px; font: inherit; }
+</style>
+<header><span>W05.4 坐标校准标尺</span><button type="button">全屏</button></header>
+<main><img src="w054-vision-ruler.svg" alt="从 A 到 E 的五个定位十字"></main>
+<script>
+  document.querySelector('button').onclick = () => {
+    document.querySelector('main').requestFullscreen().catch(() => {});
+  };
+</script>
+</html>

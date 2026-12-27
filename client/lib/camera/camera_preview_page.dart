@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
+import '../vision/vision_calibration.dart';
+import '../vision/vision_calibration_page.dart';
 import '../vision/vision_diagnostics_panel.dart';
 import '../vision/vision_event.dart';
 import '../vision/vision_pose_overlay.dart';
@@ -61,6 +63,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   final _visionOptions = ValueNotifier(const VisionOverlayOptions());
   final _previewLayout = GlobalKey();
   bool _visionOpen = false;
+  bool _visionCalibrationOpen = false;
   bool _controlsBusy = false;
   String? _expandedControl;
   bool _filtersOpen = false;
@@ -264,12 +267,132 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
 
   void _updatePoseDisplay() {
     _stabilizer.update(_vision.result,
-        enabled: _visionOptions.value.stable,
+        enabled: _visionOptions.value.stable && !_visionCalibrationOpen,
         clearReason: _vision.model == VisionState.stopped
             ? 'stopped'
             : _vision.geometry == null
                 ? 'sessionOrGeometryChanged'
                 : _vision.phase.name);
+  }
+
+  Future<void> _openVisionCalibration() async {
+    if (!kDebugMode || !_controlsEnabled || _visionCalibrationOpen) return;
+    setState(() {
+      _visionOpen = false;
+      _visionCalibrationOpen = true;
+      _controlsBusy = true;
+    });
+    _updatePoseDisplay();
+    try {
+      final store = await VisionCalibrationStore.open();
+      var again = true;
+      while (again && mounted && !_background) {
+        final records = await store.load();
+        if (!mounted || _background) return;
+        final geometry = _vision.geometry;
+        final landscape =
+            MediaQuery.orientationOf(context) == Orientation.landscape;
+        final group = geometry == null
+            ? null
+            : calibrationGroup(geometry.lens, geometry.aspectRatio, landscape);
+        final session = geometry?.header.sessionId;
+        final generation = _cameraGeneration;
+        final details = geometry == null
+            ? '等待有效预览。'
+            : '${geometry.lens == VisionLens.back ? '后摄' : '前摄'} · ${_controls.aspectRatio} · '
+                '${landscape ? '横屏' : '竖屏'} · 分析转正 ${geometry.rotationDegrees}° · ${_controls.zoom.toStringAsFixed(2)}×\n'
+                '会话 $session · 几何 ${geometry.geometryId} · 有效区域 '
+                '${geometry.contentRectPx.right - geometry.contentRectPx.left}×'
+                '${geometry.contentRectPx.bottom - geometry.contentRectPx.top} px';
+        final sample = await showModalBottomSheet<bool>(
+          context: context,
+          isScrollControlled: true,
+          builder: (_) => VisionCalibrationStart(
+              records: records,
+              group: group,
+              details: details,
+              canCapture: geometry != null &&
+                  _started &&
+                  !_starting &&
+                  !_rebindPending &&
+                  (_controls.zoom - 1).abs() < .001),
+        );
+        if (sample != true || geometry == null || !mounted || _background)
+          return;
+        final view = _previewLayout.currentContext?.findRenderObject();
+        if (view is! RenderBox ||
+            !view.hasSize ||
+            generation != _cameraGeneration ||
+            _rebindPending ||
+            _vision.geometry?.geometryId != geometry.geometryId ||
+            _vision.sessionId != session) throw StateError('预览已变化，请重采');
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        final logicalSize = view.size;
+        final VisionCalibrationPair pair;
+        try {
+          await _filters.flush();
+          await _filters.beginComparison();
+          final payload = await CameraBridge.captureVisionCalibration(
+              session!, geometry.geometryId);
+          pair = VisionCalibrationPair(payload);
+        } finally {
+          await _filters.endComparison();
+        }
+        if (!mounted || _background) return;
+        if (generation != _cameraGeneration ||
+            _rebindPending ||
+            !pair.matches(_vision.geometry)) {
+          throw StateError('预览已变化，请重采');
+        }
+        again = await showDialog<bool>(
+                context: context,
+                useSafeArea: false,
+                barrierDismissible: false,
+                builder: (_) => VisionCalibrationReview(
+                      pair: pair,
+                      logicalSize: logicalSize,
+                      dpr: dpr,
+                      landscape: landscape,
+                      store: store,
+                      records: records,
+                      currentGeometry: () => _vision.geometry,
+                      validate: () async {
+                        if (!mounted ||
+                            _background ||
+                            generation != _cameraGeneration ||
+                            _rebindPending ||
+                            !pair.matches(_vision.geometry)) return false;
+                        final valid =
+                            await CameraBridge.validateVisionCalibration(
+                                session,
+                                geometry.geometryId,
+                                pair.displayRotation);
+                        return valid &&
+                            mounted &&
+                            generation == _cameraGeneration &&
+                            !_rebindPending &&
+                            pair.matches(_vision.geometry);
+                      },
+                    )) ??
+            false;
+      }
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('未能取得同一几何的清晰双帧。请固定手机，确认预览就绪后重采。')));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _visionCalibrationOpen = false;
+          _controlsBusy = false;
+        });
+        _updatePoseDisplay();
+        if (!_filters.synchronized)
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('滤镜恢复未确认，请重新选择滤镜。')));
+        _drainRebind();
+      }
+    }
   }
 
   Future<void> _loadFilterChoices() async {
@@ -816,6 +939,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                   controller: _vision,
                   overlayOptions: _visionOptions,
                   overlayDiagnostics: _overlayDiagnostics,
+                  onCalibration: _openVisionCalibration,
                   onClose: () => setState(() => _visionOpen = false),
                   lens: _controls.lens,
                   aspectRatio: _controls.aspectRatio,
@@ -890,7 +1014,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                       });
                     },
                   ),
-                  if (kDebugMode)
+                  if (kDebugMode && !_visionCalibrationOpen)
                     Positioned.fill(
                         child: VisionPoseOverlay(
                             controller: _vision,

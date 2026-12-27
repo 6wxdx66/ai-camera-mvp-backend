@@ -81,6 +81,15 @@ class CameraController(
     /** 订阅恢复快照；主线程调用。 */
     fun visionSnapshot(): List<Map<String, Any?>> =
         visionRuntime?.snapshotEvents() ?: emptyList()
+
+    fun requestVisionCalibration(session: String?, geometry: Int?, reply: (Map<String, Any>?) -> Unit) {
+        val runtime = visionRuntime
+        if (runtime == null || !previewReady || currentRecipe.id != FilterCatalog.ORIGINAL) reply(null)
+        else runtime.requestCalibration(session, geometry, reply)
+    }
+
+    fun visionCalibrationMatches(session: String?, geometry: Int?, rotation: Int?): Boolean =
+        previewReady && visionRuntime?.calibrationMatches(session, geometry, rotation) == true
     private var resolvedRotation: Int = Surface.ROTATION_0
 
     private val mainHandler = Handler(Looper.getMainLooper())

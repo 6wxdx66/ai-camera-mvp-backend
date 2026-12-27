@@ -17,6 +17,26 @@ class CameraBridge {
 
   static Stream<Object?> get events => _events.receiveBroadcastStream();
 
+  static Future<Map<String, dynamic>> captureVisionCalibration(
+      String sessionId, int geometryId) async {
+    return (await _channel
+            .invokeMapMethod<String, dynamic>('captureVisionCalibration', {
+          'sessionId': sessionId,
+          'geometryId': geometryId,
+        })) ??
+        (throw StateError('Calibration frame unavailable'));
+  }
+
+  static Future<bool> validateVisionCalibration(
+      String sessionId, int geometryId, int displayRotationDegrees) async {
+    return await _channel.invokeMethod<bool>('validateVisionCalibration', {
+          'sessionId': sessionId,
+          'geometryId': geometryId,
+          'displayRotationDegrees': displayRotationDegrees,
+        }) ==
+        true;
+  }
+
   static Future<Map<String, dynamic>> start({
     String lens = 'back',
     int targetRotation = -1,

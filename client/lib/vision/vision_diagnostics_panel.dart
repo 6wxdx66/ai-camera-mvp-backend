@@ -14,6 +14,7 @@ class VisionDiagnosticsPanel extends StatefulWidget {
       required this.controller,
       required this.overlayOptions,
       required this.overlayDiagnostics,
+      required this.onCalibration,
       required this.onClose,
       required this.lens,
       required this.aspectRatio});
@@ -21,6 +22,7 @@ class VisionDiagnosticsPanel extends StatefulWidget {
   final VisionSessionController controller;
   final ValueNotifier<VisionOverlayOptions> overlayOptions;
   final Map<String, Object?> Function() overlayDiagnostics;
+  final VoidCallback onCalibration;
   final VoidCallback onClose;
   final String lens, aspectRatio;
 
@@ -201,6 +203,9 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                                     fontSize: 12,
                                     height: 1.4)));
                       }),
+                  TextButton(
+                      onPressed: widget.onCalibration,
+                      child: const Text('坐标校准')),
                 ],
               )),
             ],

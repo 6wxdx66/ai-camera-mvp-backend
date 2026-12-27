@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import androidx.camera.view.PreviewView
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.ZoomState
 import androidx.lifecycle.LiveData
@@ -19,6 +20,8 @@ import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import com.google.mlkit.vision.pose.PoseLandmark
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.UUID
+import java.io.ByteArrayOutputStream
 
 /**
  * W05.0 原生视觉发布器（ML Kit Pose Detection 单人体实验）。
@@ -37,6 +40,14 @@ class VisionRuntime(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val publisher = VisionEventPublisher(sessionId)
     private val frameCounter = AtomicInteger(0)
+    private class CalibrationRequest(
+        val geometryId: Int,
+        val reply: (Map<String, Any>?) -> Unit,
+    ) {
+        var claimed = false
+    }
+    private var calibration: CalibrationRequest? = null
+    private var encodingCalibration = false
     private val pendingReplaced = AtomicInteger(0)
     private val droppedBeforeInference = AtomicInteger(0)
     private val droppedStaleGeometry = AtomicInteger(0)
@@ -123,6 +134,7 @@ class VisionRuntime(
     }
 
     fun stop() {
+        calibration?.let { finishCalibration(it, null) }
         if (currentState == VisionProtocol.STATE_STOPPED) return
         synchronized(mailbox) {
             active = false
@@ -232,6 +244,86 @@ class VisionRuntime(
             }
         }
     }
+
+    fun requestCalibration(expectedSession: String?, expectedGeometry: Int?, reply: (Map<String, Any>?) -> Unit) {
+        if (!active || expectedSession != sessionId || expectedGeometry == null ||
+            expectedGeometry != currentGeometry?.geometryId || calibration != null || encodingCalibration) {
+            reply(null)
+            return
+        }
+        val request = CalibrationRequest(expectedGeometry, reply)
+        calibration = request
+        mainHandler.postDelayed({ finishCalibration(request, null) }, 2500)
+    }
+
+    fun calibrationMatches(expectedSession: String?, expectedGeometry: Int?, rotation: Int?): Boolean =
+        active && expectedSession == sessionId && expectedGeometry != null &&
+            expectedGeometry == currentGeometry?.geometryId && preview != null &&
+            previewView?.display?.rotation?.times(90) == rotation
+
+    private fun finishCalibration(request: CalibrationRequest, data: Map<String, Any>?) {
+        if (calibration !== request) return
+        calibration = null
+        request.reply(data)
+    }
+
+    private fun snapshotCalibration(
+        request: CalibrationRequest, analysis: Bitmap, frameGeometry: VisionGeometrySnapshot,
+        stamp: PreviewStamp, frameId: Int, receivedAt: Long,
+    ) {
+        val view = previewView as? PreviewView
+        val geometry = currentGeometry
+        val snapshot = if (calibration === request && active && view != null &&
+            preview === stamp && geometry?.geometryId == request.geometryId &&
+            geometry.signature == frameGeometry.signature &&
+            stamp.zoom != null && kotlin.math.abs(stamp.zoom - 1f) < .001f &&
+            stamp.width.toLong() * stamp.height <= 5_000_000L &&
+            view.previewStreamState.value == PreviewView.StreamState.STREAMING &&
+            SystemClock.elapsedRealtime() - receivedAt <= 250L) {
+            runCatching { view.bitmap }.getOrNull()
+        } else null
+        val readAt = SystemClock.elapsedRealtime()
+        if (snapshot == null || geometry == null || snapshot.width != geometry.previewWidth ||
+            snapshot.height != geometry.previewHeight || readAt - receivedAt > 250L) {
+            analysis.recycle()
+            snapshot?.recycle()
+            finishCalibration(request, null)
+            return
+        }
+        val displayRotation = (view?.display?.rotation ?: 0) * 90
+        val zoom = checkNotNull(stamp.zoom)
+        encodingCalibration = true
+        Thread {
+            val data = runCatching {
+                mapOf<String, Any>(
+                    "id" to UUID.randomUUID().toString(),
+                    "geometry" to VisionProtocol.geometry(sessionId, 1, readAt, geometry.geometryId, geometry),
+                    "modelInputSizePx" to listOf(analysis.width, analysis.height),
+                    "frameId" to frameId,
+                    "displayRotationDegrees" to displayRotation,
+                    "analysisReceivedAtMs" to receivedAt,
+                    "previewReadAtMs" to readAt,
+                    "zoom" to zoom.toDouble(),
+                    "analysisImage" to encodeCalibrationPng(analysis),
+                    "previewImage" to encodeCalibrationPng(snapshot),
+                )
+            }.getOrNull()
+            analysis.recycle()
+            snapshot.recycle()
+            mainHandler.post {
+                encodingCalibration = false
+                finishCalibration(request, data.takeIf {
+                    active && preview === stamp && currentGeometry?.geometryId == request.geometryId
+                })
+            }
+        }.start()
+    }
+
+    private fun encodeCalibrationPng(bitmap: Bitmap): ByteArray =
+        ByteArrayOutputStream().use { output ->
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
 
     private fun drainLatest() {
         val frame = synchronized(mailbox) {
@@ -344,6 +436,16 @@ class VisionRuntime(
                 inFlight = false
                 if (active) drainLatest() else closeDetector()
             }
+        }
+        val request = calibration
+        if (request != null && !request.claimed) {
+            request.claimed = true
+            val copy = runCatching {
+                if (frame.imageWidth.toLong() * frame.imageHeight > 5_000_000L) null
+                else frame.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+            }.getOrNull()
+            if (copy == null) finishCalibration(request, null)
+            else snapshotCalibration(request, copy, frame.geometry, frame.previewStamp, frame.frameId, frame.receivedAtMs)
         }
     }
 
