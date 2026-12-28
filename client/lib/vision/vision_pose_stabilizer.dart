@@ -33,9 +33,11 @@ class VisionPoseStabilizer {
   VisionDisplayPose? _display;
   String? resetReason;
   final _resetCounts = <String, int>{};
+  int resetCount = 0;
 
   void _recordReset(String reason) {
     resetReason = reason;
+    resetCount++;
     _resetCounts.update(reason, (count) => count + 1, ifAbsent: () => 1);
   }
 

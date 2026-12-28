@@ -47,12 +47,16 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
     super.dispose();
   }
 
-  Future<void> _copy() async {
+  Future<void> _copy({bool summary = false}) async {
     final data = widget.controller.diagnostics();
     data['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio};
     data['overlay'] = widget.overlayDiagnostics();
-    final clipboard =
-        ClipboardData(text: const JsonEncoder.withIndent('  ').convert(data));
+    final timeline = data['timeline'];
+    if (summary && timeline is Map<String, Object?>) {
+      timeline.remove('events');
+      timeline['summaryOnly'] = true;
+    }
+    final clipboard = ClipboardData(text: jsonEncode(data));
     var message = '已复制AI视觉诊断';
     try {
       await Clipboard.setData(clipboard);
@@ -203,6 +207,21 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                                     fontSize: 12,
                                     height: 1.4)));
                       }),
+                  if (widget.controller.timeline != null)
+                    Wrap(children: [
+                      TextButton(
+                          onPressed: () {
+                            widget.controller.timeline!.reset();
+                            widget.overlayOptions.value = widget
+                                .overlayOptions.value
+                                .copyWith(compact: true);
+                            setState(() {});
+                          },
+                          child: const Text('开始本轮诊断')),
+                      TextButton(
+                          onPressed: () => _copy(summary: true),
+                          child: const Text('复制摘要')),
+                    ]),
                   TextButton(
                       onPressed: widget.onCalibration,
                       child: const Text('坐标校准')),
@@ -214,53 +233,87 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
       );
 }
 
-class VisionCompactDiagnostics extends StatelessWidget {
+class VisionCompactDiagnostics extends StatefulWidget {
   const VisionCompactDiagnostics({super.key, required this.controller});
 
   final VisionSessionController controller;
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(
-        child: Align(
-            alignment: Alignment.centerLeft,
-            child: ListenableBuilder(
-              listenable: controller,
-              builder: (_, __) {
-                final hz = controller.receivedHz;
-                final personCount = controller.personCount;
-                final message = switch (controller.model) {
-                  VisionState.uninitialized => '等待模型',
-                  VisionState.loading => '模型加载中',
-                  VisionState.unsupported => '设备不支持',
-                  VisionState.initFailed => '模型初始化失败',
-                  VisionState.stopped => '视觉已停止',
-                  VisionState.ready => switch (controller.phase) {
-                      VisionResultPhase.waiting => '等待结果',
-                      VisionResultPhase.expired => '结果已过期',
-                      VisionResultPhase.failed => '推理失败',
-                      VisionResultPhase.noPerson => '未检测到人物',
-                      VisionResultPhase.person ||
-                      VisionResultPhase.partial =>
-                        '${controller.phase == VisionResultPhase.partial ? '部分识别' : '$personCount人'}'
-                            ' · ${controller.validPointCount}点'
-                            '${hz == null ? '' : ' · ${hz.toStringAsFixed(1)}Hz'}',
-                    },
-                };
-                return DecoratedBox(
-                    decoration: BoxDecoration(
-                        color: const Color(0xB0202020),
-                        borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 7, vertical: 4),
-                        child: Text(message,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 11, color: Colors.white))));
-              },
-            )),
-      );
+  State<VisionCompactDiagnostics> createState() =>
+      _VisionCompactDiagnosticsState();
+}
+
+class _VisionCompactDiagnosticsState extends State<VisionCompactDiagnostics> {
+  Timer? _clock;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock = Timer.periodic(
+        const Duration(milliseconds: 250), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    return IgnorePointer(
+      child: Align(
+          alignment: Alignment.centerLeft,
+          child: ListenableBuilder(
+            listenable: controller,
+            builder: (_, __) {
+              final hz = controller.receivedHz;
+              final personCount = controller.personCount;
+              final message = switch (controller.model) {
+                VisionState.uninitialized => '等待模型',
+                VisionState.loading => '模型加载中',
+                VisionState.unsupported => '设备不支持',
+                VisionState.initFailed => '模型初始化失败',
+                VisionState.stopped => '视觉已停止',
+                VisionState.ready => switch (controller.phase) {
+                    VisionResultPhase.waiting => '等待结果',
+                    VisionResultPhase.expired => '结果已过期',
+                    VisionResultPhase.failed => '推理失败',
+                    VisionResultPhase.noPerson => '未检测到人物',
+                    VisionResultPhase.person ||
+                    VisionResultPhase.partial =>
+                      '${controller.phase == VisionResultPhase.partial ? '部分识别' : '$personCount人'}'
+                          ' · ${controller.validPointCount}点'
+                          '${hz == null ? '' : ' · ${hz.toStringAsFixed(1)}Hz'}',
+                  },
+              };
+              return DecoratedBox(
+                  decoration: BoxDecoration(
+                      color: const Color(0xB0202020),
+                      borderRadius: BorderRadius.circular(12)),
+                  child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 4),
+                      child: DefaultTextStyle(
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (controller.timeline case final trace?)
+                                  Text(
+                                      '${trace.round} · T+${(trace.nowMs / 1000).toStringAsFixed(1)}s '
+                                      '${trace.mode.toUpperCase()} · #${trace.lastClear == 0 ? '—' : trace.lastClear}'),
+                                Text(message),
+                              ]))));
+            },
+          )),
+    );
+  }
 }
 
 String _metric(double? value, String unit) =>

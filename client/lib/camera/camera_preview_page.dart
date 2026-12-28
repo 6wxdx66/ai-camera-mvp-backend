@@ -13,6 +13,7 @@ import '../vision/vision_diagnostics_panel.dart';
 import '../vision/vision_event.dart';
 import '../vision/vision_pose_overlay.dart';
 import '../vision/vision_pose_stabilizer.dart';
+import '../vision/vision_timeline.dart';
 import '../vision/vision_session_controller.dart';
 import '../works/work_store.dart';
 import '../works/work_gallery_page.dart';
@@ -58,7 +59,8 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   int _viewEpoch = 0;
   int _cameraGeneration = 0;
   final _controls = CameraControls();
-  final _vision = VisionSessionController();
+  final _vision =
+      VisionSessionController(timeline: kDebugMode ? VisionTimeline() : null);
   final _stabilizer = VisionPoseStabilizer();
   final _visionOptions = ValueNotifier(const VisionOverlayOptions());
   final _previewLayout = GlobalKey();
@@ -87,7 +89,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     super.didChangeDependencies();
     final next = MediaQuery.orientationOf(context);
     if (_orientation != null && _orientation != next) {
-      _vision.stop();
+      _vision.stop(reason: 'orientationChange');
       _clearFocus();
       _calibrationTaps.clear();
       _rebindPending = true;
@@ -112,7 +114,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     _rebindPending = false;
     _rebinding = true;
     ++_cameraGeneration;
-    _vision.stop();
+    _vision.stop(reason: ratio == null ? 'previewRebind' : 'aspectChange');
     await _filters.flush();
     _calibrationTaps.clear();
     setState(() {
@@ -265,7 +267,26 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     _loadFilterChoices();
   }
 
+  int _lastEmaResetTotal = 0;
+  bool? _lastOverlayEnabled;
+
   void _updatePoseDisplay() {
+    final timeline = _vision.timeline!;
+    final options = _visionOptions.value;
+    final mode = options.stable ? 'stable' : 'raw';
+    if (timeline.mode != mode) {
+      timeline.boundary('modeChange');
+      timeline.mode = mode;
+      timeline.note('mode', mode);
+    }
+    if (_lastOverlayEnabled != options.enabled) {
+      _lastOverlayEnabled = options.enabled;
+      if (!options.enabled) {
+        timeline.suspend('overlayDisabled');
+      } else {
+        timeline.note('overlayControl', 'overlayEnabled');
+      }
+    }
     _stabilizer.update(_vision.result,
         enabled: _visionOptions.value.stable && !_visionCalibrationOpen,
         clearReason: _vision.model == VisionState.stopped
@@ -273,10 +294,17 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
             : _vision.geometry == null
                 ? 'sessionOrGeometryChanged'
                 : _vision.phase.name);
+    final resets = _stabilizer.resetCount;
+    if (resets != _lastEmaResetTotal) {
+      _lastEmaResetTotal = resets;
+      timeline.note('ema', _stabilizer.resetReason ?? 'unknown',
+          geometry: _vision.geometry);
+    }
   }
 
   Future<void> _openVisionCalibration() async {
     if (!kDebugMode || !_controlsEnabled || _visionCalibrationOpen) return;
+    _vision.timeline?.suspend('calibrationOpening');
     setState(() {
       _visionOpen = false;
       _visionCalibrationOpen = true;
@@ -432,7 +460,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _background = true;
       _filters.cancelComparison();
       ++_cameraGeneration;
-      _vision.stop();
+      _vision.stop(reason: 'background');
       if (_filters.selectedId != 'original')
         _savedFilter = Map.of(_filters.accepted);
       setState(() {
@@ -448,6 +476,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     }
     if (state == AppLifecycleState.resumed && _background) {
       _background = false;
+      _vision.timeline?.boundary('foreground');
       unawaited(_lifecycleStop.then((_) async {
         if (mounted && !_background && !_inAnalysis)
           await _requestPermission(request: false);
@@ -501,6 +530,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     final generation = ++_cameraGeneration;
     _beginWait('正在打开相机');
     _started = true;
+    _syncVisionCamera();
     _vision.beginBinding();
     setState(() {
       _starting = true;
@@ -522,7 +552,9 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
         throw StateError('未收到预览首帧确认');
       }
       _controls.reset(capabilities);
+      _syncVisionCamera();
       _vision.confirmSession(capabilities['sessionId']);
+      _vision.timeline?.note('preview', 'firstFrameConfirmed');
       if (capabilities['filterPreviewUnavailable'] == true) {
         if (_filters.selectedId != 'original')
           _savedFilter = Map.of(_filters.accepted);
@@ -565,13 +597,21 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     }
   }
 
+  void _syncVisionCamera() {
+    final trace = _vision.timeline;
+    if (trace == null) return;
+    trace.previewLens = _controls.lens;
+    trace.previewAspect = _controls.aspectRatio;
+    trace.zoom = _controls.zoom;
+  }
+
   void _dispatchCameraEvent(Object? message) {
     if (_vision.dispatch(message) || message is! Map) return;
     final currentSession = _controls.capabilities['sessionId'];
     if (message['previewRecovering'] == true) {
       if (message['sessionId'] != null &&
           message['sessionId'] != currentSession) return;
-      _vision.beginBinding();
+      _vision.beginBinding(reason: 'previewRecovering');
       _filters.cancelComparison();
       setState(() => _starting = true);
       _beginWait('正在恢复相机预览');
@@ -592,6 +632,11 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       _calibrationTaps.clear();
       if (capabilities is Map) {
         _controls.reset(Map<String, dynamic>.from(capabilities));
+        _syncVisionCamera();
+        if (message['previewRecovered'] == true &&
+            message['cameraRecovered'] == true) {
+          _vision.timeline?.note('preview', 'recoveryFirstFrameConfirmed');
+        }
       }
       if (message['cameraRecovered'] == false) {
         _started = false;
@@ -693,7 +738,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
     final generation = _cameraGeneration;
     final previousSession = _controls.capabilities['sessionId'];
     if (switching) {
-      _vision.beginBinding();
+      _vision.beginBinding(reason: 'lensSwitch');
       _beginWait('正在切换镜头');
     }
     if (zoomAcknowledgement != null) _vision.beginGeometryChange();
@@ -712,6 +757,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
             .showSnackBar(SnackBar(content: Text('相机控件操作失败：$error')));
     } finally {
       if (mounted && generation == _cameraGeneration) {
+        _syncVisionCamera();
         if (switching) {
           final id = _controls.capabilities['sessionId'];
           // A failed switch can still have rebound the original lens.
@@ -719,6 +765,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
             _vision.stop();
           } else {
             _vision.confirmSession(id);
+            _vision.timeline?.note('preview', 'lensSwitchFirstFrameConfirmed');
           }
         }
         if (zoomAcknowledgement != null) {
@@ -831,7 +878,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
       await _filters.flush();
       if (!mounted) return;
       ++_cameraGeneration;
-      _vision.stop();
+      _vision.stop(reason: 'secondaryPage');
       await _cancelCameraEvents();
       await CameraBridge.stop();
     } catch (error) {

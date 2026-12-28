@@ -262,6 +262,12 @@ void main() {
     expect(overlay['drawnSubjectCount'], 1);
     expect(overlay['drawnPointCount'], 2);
     expect(overlay['visibleLogicalRect'][1], greaterThan(0));
+    final trace = (jsonDecode(copied!) as Map)['timeline'] as Map;
+    expect(
+        (trace['events'] as List).any((e) =>
+            e['eventType'] == 'overlayVisible' &&
+            e['drawableAtLastPaint'] == true),
+        isTrue);
     await tester.tap(find.byTooltip('关闭视觉诊断'));
     await tester.pump();
     expect(scene()!.subjects, hasLength(1));
@@ -366,6 +372,9 @@ void main() {
     expect(json['sessionId'], 'live');
     expect(json['geometry']['geometryId'], json['currentResult']['geometryId']);
     expect(json['currentResult']['frameId'], 3);
+    expect(json['buildStage'], 'W05.5-B1-R1');
+    expect(json['timeline']['version'], 2);
+    expect(json['timeline']['round'], 1);
     expect(json['currentResult']['subjects'].first['boxSource'], 'poseDerived');
     expect(copied, isNot(contains('secret.jpg')));
     await tester.scrollUntilVisible(find.text('稳定显示'), 40);

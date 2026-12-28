@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import 'vision_event.dart';
 import 'vision_event_parser.dart';
+import 'vision_timeline.dart';
 
 enum VisionResultPhase { waiting, noPerson, person, partial, failed, expired }
 
@@ -27,9 +28,31 @@ class VisionSessionController extends ChangeNotifier {
   VisionSessionController({
     this.resultLifetime = const Duration(milliseconds: 450),
     Duration Function()? elapsed,
+    this.timeline,
   }) : _elapsed = elapsed ?? (Stopwatch()..start()).elapsedReader;
 
   final Duration resultLifetime;
+  final VisionTimeline? timeline;
+
+  void _diagnose(String kind, String reason,
+      {VisionResultEvent? event,
+      bool ordinary = false,
+      bool? retained,
+      int? knownAgeMs}) {
+    timeline?.note(kind, reason,
+        result: event,
+        geometry: _geometry,
+        ordinary: ordinary,
+        retained: retained,
+        knownAgeMs: knownAgeMs);
+  }
+
+  void _reject(String reason, VisionEvent event) {
+    _diagnose('discard', reason,
+        event: event is VisionResultEvent ? event : null,
+        retained: _result != null);
+  }
+
   final Duration Function() _elapsed;
   final _pending = Queue<(VisionEvent, Duration)>();
   final _samples = Queue<(Duration, double)>();
@@ -92,7 +115,8 @@ class VisionSessionController extends ChangeNotifier {
     return _samples.where((sample) => sample.$1 >= cutoff).toList();
   }
 
-  void beginBinding() {
+  void beginBinding({String reason = 'previewBinding'}) {
+    timeline?.boundary(reason);
     _reset(VisionState.uninitialized);
     _binding = true;
     notifyListeners();
@@ -108,6 +132,7 @@ class VisionSessionController extends ChangeNotifier {
     _sessionCounts.fillRange(0, _sessionCounts.length, 0);
     _sessionStartedAt = _elapsed();
     _sessionId = id;
+    timeline?.sessionStarted();
     _binding = false;
     final events = _pending.toList();
     _pending.clear();
@@ -117,7 +142,8 @@ class VisionSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void stop() {
+  void stop({String reason = 'sessionStopped'}) {
+    timeline?.boundary(reason);
     _reset(VisionState.stopped);
     notifyListeners();
   }
@@ -143,6 +169,7 @@ class VisionSessionController extends ChangeNotifier {
   }
 
   void beginGeometryChange() {
+    timeline?.boundary('zoomChanging');
     if (!_changingGeometry) _previousGeometry = _geometry;
     _changingGeometry = true;
     _geometry = null;
@@ -152,6 +179,7 @@ class VisionSessionController extends ChangeNotifier {
 
   void finishGeometryChange({required bool applied, int? nativeFloor}) {
     if (!_changingGeometry) return;
+    _diagnose('geometry', applied ? 'zoomApplied' : 'zoomUnchanged');
     final previous = _previousGeometry;
     final candidate = _candidateGeometry;
     _changingGeometry = false;
@@ -220,11 +248,13 @@ class VisionSessionController extends ChangeNotifier {
 
   void _accept(VisionEvent event, Duration received) {
     if (event.header.sessionId != _sessionId) {
+      _reject('oldSession', event);
       _count(_VisionCount.staleOrOutOfOrder, current: false);
       return;
     }
     if (event is VisionResultEvent) _count(_VisionCount.receivedResultCount);
     if (event.header.eventSeq <= _lastSequence) {
+      _reject('eventSequence', event);
       _count(_VisionCount.staleOrOutOfOrder);
       return;
     }
@@ -232,12 +262,13 @@ class VisionSessionController extends ChangeNotifier {
       case VisionStateEvent():
         _state = event;
         _model = event.state;
+        timeline?.note('model', event.state.name);
         if (_model != VisionState.ready) {
           _geometry = _previousGeometry = _candidateGeometry = null;
           _firstSuccess = null;
           _lastSuccessFrame = null;
           _samples.clear();
-          _clearResult();
+          _clearResult(reason: 'modelNotReady');
         }
         if (event.error != null) _errorCode = event.error!.code;
       case VisionGeometryEvent():
@@ -245,19 +276,31 @@ class VisionSessionController extends ChangeNotifier {
         if (_model != VisionState.ready ||
             event.geometryId <= _geometryFloor ||
             (current != null && event.geometryId < current.geometryId)) {
+          _reject(_model != VisionState.ready ? 'modelNotReady' : 'oldGeometry',
+              event);
           _count(_VisionCount.staleOrOutOfOrder);
           return;
         }
         if (_changingGeometry) {
           _candidateGeometry = event;
         } else {
-          if (event.geometryId != current?.geometryId) _clearResult();
+          if (event.geometryId != current?.geometryId) {
+            _clearResult(reason: 'geometryChanged');
+            timeline?.note('geometry', 'geometryChanged', geometry: event);
+          }
           _geometry = event;
         }
       case VisionResultEvent():
         if (_model != VisionState.ready ||
             event.geometryId != _geometry?.geometryId ||
             event.frameId <= _lastResultFrame) {
+          _reject(
+              _model != VisionState.ready
+                  ? 'modelNotReady'
+                  : event.geometryId != _geometry?.geometryId
+                      ? 'oldGeometry'
+                      : 'frameOrder',
+              event);
           _count(_VisionCount.staleOrOutOfOrder);
           return;
         }
@@ -269,12 +312,14 @@ class VisionSessionController extends ChangeNotifier {
   void _acceptResult(VisionResultEvent event, Duration received) {
     final status = event.status;
     if (status == VisionResultStatus.skipped) {
+      _reject('skipped', event);
       _lastStatus = status;
       return;
     }
     if (status == VisionResultStatus.inferenceFailed) {
       _lastResultFrame = event.frameId;
-      _clearResult(VisionResultPhase.failed);
+      _diagnose('result', 'inferenceFailed', event: event);
+      _clearResult(phase: VisionResultPhase.failed, reason: 'inferenceFailed');
       _lastStatus = status;
       _errorCode = event.error!.code;
       _count(_VisionCount.inferenceFailed);
@@ -301,19 +346,37 @@ class VisionSessionController extends ChangeNotifier {
     if (_samples.length > 40) _samples.removeFirst();
     if (remaining <= Duration.zero) {
       _count(_VisionCount.expiredOnArrival);
+      _diagnose('discard', 'expiredOnArrival',
+          event: event,
+          retained: _result != null && event.subjects!.isNotEmpty,
+          knownAgeMs: (resultLifetime - remaining).inMilliseconds);
       // A successful empty frame also invalidates a previous person.
       if (event.subjects!.isEmpty) {
         _lastResultFrame = event.frameId;
-        _clearResult(VisionResultPhase.noPerson);
+        _clearResult(
+            phase: VisionResultPhase.noPerson, reason: 'expiredEmptyResult');
         _lastStatus = status;
       } else if (_result == null) {
         _phase = VisionResultPhase.expired;
+        timeline?.displayReason = 'expiredOnArrival';
       }
       return;
     }
     _lastResultFrame = event.frameId;
     _lastSuccessFrame = event.frameId;
-    _clearResult();
+    if (timeline != null) {
+      final reason = event.subjects!.isEmpty
+          ? 'noPerson'
+          : status == VisionResultStatus.partial
+              ? 'partial'
+              : 'person';
+      _diagnose('result', reason,
+          event: event,
+          ordinary: reason == 'person',
+          knownAgeMs: (resultLifetime - remaining).inMilliseconds);
+      timeline!.displayReason = reason;
+    }
+    _clearResult(reason: event.subjects!.isEmpty ? 'noPerson' : null);
     _result = event;
     _lastStatus = status;
     _phase = status == VisionResultStatus.partial
@@ -323,12 +386,23 @@ class VisionSessionController extends ChangeNotifier {
             : VisionResultPhase.person;
     _expiry = Timer(remaining, () {
       _count(_VisionCount.expiredByTimer);
-      _clearResult(VisionResultPhase.expired);
+      if (timeline != null)
+        _diagnose('expiry', 'timer',
+            event: event,
+            knownAgeMs: (age + (_elapsed() - received)).inMilliseconds);
+      _clearResult(phase: VisionResultPhase.expired, reason: 'timer');
       notifyListeners();
     });
   }
 
-  void _clearResult([VisionResultPhase phase = VisionResultPhase.waiting]) {
+  void _clearResult(
+      {VisionResultPhase phase = VisionResultPhase.waiting, String? reason}) {
+    if (reason != null && timeline != null) {
+      timeline!.displayReason = reason;
+      if (_result?.subjects?.isNotEmpty == true) {
+        _diagnose('resultCleared', reason, event: _result);
+      }
+    }
     _expiry?.cancel();
     _expiry = null;
     _result = null;
@@ -338,7 +412,9 @@ class VisionSessionController extends ChangeNotifier {
 
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
-        'buildStage': 'W05.3-B-R1',
+        'buildStage': const String.fromEnvironment('VISION_BUILD_STAGE',
+            defaultValue: 'W05.5-B1-R1'),
+        if (timeline != null) 'timeline': timeline!.export(),
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,

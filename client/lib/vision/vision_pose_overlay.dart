@@ -213,6 +213,19 @@ class VisionOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final projection = scene(size);
+    final timeline = controller.timeline;
+    if (timeline != null) {
+      final drawable = projection?.subjects.isNotEmpty == true;
+      final reason = drawable
+          ? 'drawable'
+          : controller.result?.subjects?.isNotEmpty != true
+              ? timeline.displayReason
+              : projection == null
+                  ? 'projectionUnavailable'
+                  : 'noDrawablePrimitives';
+      timeline.projection(drawable, reason,
+          result: controller.result, geometry: controller.geometry);
+    }
     if (projection == null || projection.subjects.isEmpty) return;
     final outline = Paint()
       ..color = const Color(0xFF51EDC1)

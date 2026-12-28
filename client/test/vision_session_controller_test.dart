@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/vision/vision_event.dart';
 import 'package:photo_app/vision/vision_session_controller.dart';
+import 'package:photo_app/vision/vision_timeline.dart';
 
 void main() {
   testWidgets(
@@ -82,6 +83,78 @@ void main() {
     v.dispatch(event(1, 2));
     v.confirmSession('active');
   }
+
+  testWidgets('timeline separates rejects, real clears and expiry',
+      (tester) async {
+    final origin = tester.binding.clock.now();
+    Duration elapsed() => tester.binding.clock.now().difference(origin);
+    final trace = VisionTimeline(elapsed: elapsed);
+    final v = VisionSessionController(elapsed: elapsed, timeline: trace);
+    bind(v);
+    v.dispatch(event(11, 3, geometry: 1, frame: 10));
+    await tester.pump(const Duration(milliseconds: 100));
+    v.dispatch(event(4, 4, frame: 11));
+    v.dispatch(event(4, 4, frame: 11));
+    v.dispatch(event(4, 5, frame: 10));
+    v.dispatch(event(4, 6, frame: 12, geometry: 0));
+    v.dispatch(event(4, 6, frame: 12, session: 'private-id'));
+    v.dispatch({
+      ...event(4, 7, frame: 12),
+      'frameReceivedAtMs': 0,
+      'completedAtMs': 500,
+      'emittedAtMs': 500,
+      'performance': {'preprocessMs': 17, 'privatePath': 'test-private-path'}
+    });
+    expect(v.result?.frameId, 11);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(v.result?.frameId, 11);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(v.result, isNull);
+    v.dispatch(event(11, 8, geometry: 1, frame: 13));
+    v.dispatch(event(2, 9, frame: 14));
+    v.dispatch(event(6, 10, frame: 15));
+    final json = trace.export();
+    final events = (json['events'] as List).cast<Map>();
+    expect(
+        events
+            .where((e) => e['eventType'] == 'discard')
+            .map((e) => e['reason']),
+        [
+          'eventSequence',
+          'frameOrder',
+          'oldGeometry',
+          'oldSession',
+          'expiredOnArrival'
+        ]);
+    final expired = events.firstWhere((e) => e['reason'] == 'expiredOnArrival');
+    expect(expired['currentResultRetained'], true);
+    expect(expired['preprocessMs'], 17);
+    expect(expired['knownAgeMs'], 500);
+    final counts = json['counts'] as Map;
+    for (final key in [
+      'result.person',
+      'result.partial',
+      'result.noPerson',
+      'result.inferenceFailed',
+      'resultCleared.noPerson',
+      'resultCleared.timer'
+    ]) {
+      expect(counts[key], isPositive, reason: key);
+    }
+    final encoded = jsonEncode(json);
+    for (final secret in [
+      'private-id',
+      'test-private-path',
+      'keypoints',
+      'leftShoulder'
+    ]) {
+      expect(encoded, isNot(contains(secret)));
+    }
+    trace.reset();
+    expect(v.sessionId, 'active');
+    expect((trace.export()['events'] as List).length, 1);
+    v.dispose();
+  });
 
   testWidgets(
       'early startup, first success without person, partial and timed expiry',
