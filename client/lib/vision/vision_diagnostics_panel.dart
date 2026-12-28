@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'pose_validity.dart';
 import 'vision_event.dart';
 import 'vision_pose_overlay.dart';
 import 'vision_session_controller.dart';
@@ -56,12 +57,16 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
       timeline.remove('events');
       timeline['summaryOnly'] = true;
     }
-    final clipboard = ClipboardData(text: jsonEncode(data));
-    var message = '已复制AI视觉诊断';
-    try {
-      await Clipboard.setData(clipboard);
-    } catch (_) {
-      message = '无法复制视觉诊断，请重试';
+    final text = jsonEncode(data);
+    var message = summary ? '已复制AI诊断摘要（不含事件明细）' : '已复制完整AI诊断';
+    if (!summary && utf8.encode(text).length > 256 * 1024) {
+      message = '完整AI诊断过大，未复制。可单独复制摘要（不含事件明细）。';
+    } else {
+      try {
+        await Clipboard.setData(ClipboardData(text: text));
+      } catch (_) {
+        message = summary ? '摘要复制失败，请重试' : '完整AI诊断复制失败，可重试或单独复制摘要';
+      }
     }
     if (mounted) {
       ScaffoldMessenger.of(context)
@@ -86,13 +91,19 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                             color: Colors.white, fontWeight: FontWeight.bold))),
-                IconButton(
-                    onPressed: _copy,
-                    tooltip: '复制AI视觉诊断',
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints.tightFor(width: 40, height: 44),
-                    icon: const Icon(Icons.content_copy, color: Colors.white)),
+                Expanded(
+                    flex: 3,
+                    child: Tooltip(
+                        message: '复制AI视觉诊断',
+                        child: TextButton(
+                            onPressed: _copy,
+                            style: TextButton.styleFrom(
+                                foregroundColor: const Color(0xFF51EDC1),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 2)),
+                            child: const Text('复制完整AI诊断',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 12))))),
                 IconButton(
                     onPressed: widget.onClose,
                     tooltip: '关闭视觉诊断',
@@ -190,7 +201,20 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                           VisionState.initFailed => '初始化失败',
                           VisionState.stopped => '会话已停止',
                         };
+                        final verdict = v.poseValidity;
+                        final quality = switch (verdict.state) {
+                          PoseValidityState.noSubject => '无人',
+                          PoseValidityState.insufficientEvidence => '证据不足',
+                          PoseValidityState.possibleInvalidPose => '疑似异常',
+                          PoseValidityState.partialBody => '局部身体',
+                          PoseValidityState.upperBodyUsable => '上半身可用',
+                          PoseValidityState.fullBodyCandidate => '全身候选',
+                        };
+                        final trace = v.timeline;
                         final values = [
+                          if (trace != null)
+                            '第${trace.round}轮 · ${trace.mode.toUpperCase()} · T+${(trace.nowMs / 1000).toStringAsFixed(1)}s',
+                          '姿态条件 $quality${verdict.reasons.isEmpty ? '' : ' · ${verdict.reasons.map((r) => r.name).join(', ')}'}',
                           '模型 $model · 首次推理 ${v.firstInferenceSucceeded ? '成功' : '等待'}',
                           '$status${v.lastStatus == VisionResultStatus.skipped && v.result != null ? ' · 最新帧跳过' : ''}',
                           '人数 ${v.personCount ?? '—'} · 有效点 ${v.validPointCount ?? '—'}',
@@ -220,7 +244,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                           child: const Text('开始本轮诊断')),
                       TextButton(
                           onPressed: () => _copy(summary: true),
-                          child: const Text('复制摘要')),
+                          child: const Text('复制摘要（不含事件明细）')),
                     ]),
                   TextButton(
                       onPressed: widget.onCalibration,

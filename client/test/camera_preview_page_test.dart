@@ -372,7 +372,11 @@ void main() {
     expect(json['sessionId'], 'live');
     expect(json['geometry']['geometryId'], json['currentResult']['geometryId']);
     expect(json['currentResult']['frameId'], 3);
-    expect(json['buildStage'], 'W05.5-B1-R1');
+    expect(find.text('复制完整AI诊断'), findsOneWidget);
+    expect(json['buildStage'], 'W05.5-B2');
+    expect(json['poseValidity']['state'], 'insufficientEvidence');
+    expect(json['timeline']['events'], isNotEmpty);
+    expect(json['timeline']['summaryOnly'], isNull);
     expect(json['timeline']['version'], 2);
     expect(json['timeline']['round'], 1);
     expect(json['currentResult']['subjects'].first['boxSource'], 'poseDerived');
@@ -401,7 +405,21 @@ void main() {
     await tester.tap(copy);
     await tester.pump();
     expect((jsonDecode(copied!) as Map)['overlay']['stability']['mode'], 'raw');
-    await tester.scrollUntilVisible(find.text('全关'), -40);
+    final summary = find.text('复制摘要（不含事件明细）');
+    await tester.scrollUntilVisible(summary, 40);
+    sendCameraEvent(tester, visionEvent(4, 'live', 4, frame: 4));
+    await tester.pump();
+    await tester.tap(copy);
+    await tester.pump();
+    final fullBeforeSummary = jsonDecode(copied!) as Map;
+    await tester.tap(summary);
+    await tester.pump();
+    final summaryJson = jsonDecode(copied!) as Map;
+    expect(summaryJson['timeline']['summaryOnly'], true);
+    expect(summaryJson['timeline'], isNot(contains('events')));
+    expect(summaryJson['poseValidity'], fullBeforeSummary['poseValidity']);
+    expect(summaryJson['currentResult'], fullBeforeSummary['currentResult']);
+    await tester.scrollUntilVisible(find.text('全关').hitTestable(), -40);
     await tester.tap(find.text('全关'));
     await tester.pump();
     await tester.tap(find.byTooltip('关闭视觉诊断'));
@@ -410,7 +428,7 @@ void main() {
     expect(starts, 1);
     sendCameraEvent(tester, {'type': 'vision.result', 'version': 1});
     await tester.pump();
-    sendCameraEvent(tester, visionEvent(6, 'live', 4, frame: 4));
+    sendCameraEvent(tester, visionEvent(6, 'live', 5, frame: 5));
     await tester.pump();
     expect(
         tester

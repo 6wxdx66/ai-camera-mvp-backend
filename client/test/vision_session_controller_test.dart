@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_app/vision/pose_validity.dart';
 import 'package:photo_app/vision/vision_event.dart';
 import 'package:photo_app/vision/vision_session_controller.dart';
 import 'package:photo_app/vision/vision_timeline.dart';
@@ -83,6 +84,22 @@ void main() {
     v.dispatch(event(1, 2));
     v.confirmSession('active');
   }
+
+  testWidgets('guidance deadline also applies before the painter timer runs',
+      (tester) async {
+    var elapsed = Duration.zero;
+    final v = VisionSessionController(elapsed: () => elapsed);
+    bind(v);
+    v.dispatch(event(4, 3));
+    expect(v.result, isNotNull);
+    expect(v.poseValidity.reasons,
+        isNot(contains(PoseValidityReason.staleResult)));
+    elapsed = const Duration(milliseconds: 450);
+    expect(v.result, isNotNull);
+    expect(v.poseValidity.reasons, {PoseValidityReason.staleResult});
+    expect(v.poseValidity.canGuidePosition, false);
+    v.dispose();
+  });
 
   testWidgets('timeline separates rejects, real clears and expiry',
       (tester) async {

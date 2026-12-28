@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import 'pose_validity.dart';
 import 'vision_event.dart';
 import 'vision_event_parser.dart';
 import 'vision_timeline.dart';
@@ -59,6 +60,11 @@ class VisionSessionController extends ChangeNotifier {
   final _nativeAges = Queue<int>();
   Map<String, Object?>? _latestPerformance;
   Timer? _expiry;
+  Duration? _resultDeadline;
+  (VisionResultEvent?, VisionGeometryEvent?, String?, bool)? _validityKey;
+  PoseValidity? _validity;
+  PoseValidity? _lastRecordedValidity;
+  int? _lastValidityRound;
   String? _sessionId;
   bool _binding = false;
   int _lastSequence = -1;
@@ -84,6 +90,38 @@ class VisionSessionController extends ChangeNotifier {
   VisionState get model => _model;
   VisionGeometryEvent? get geometry => _geometry;
   VisionResultEvent? get result => _result;
+
+  /// Current raw evidence for callers implementing guidance. An elapsed
+  /// deadline invalidates evidence even before the UI expiry callback runs.
+  PoseValidity get poseValidity {
+    final deadline = _resultDeadline;
+    final fresh = deadline != null && _elapsed() < deadline;
+    final key = (_result, _geometry, _sessionId, fresh);
+    if (key == _validityKey) return _validity!;
+    _validityKey = key;
+    return _validity = const PoseValidityEvaluator().evaluate(
+        result: _result,
+        geometry: _geometry,
+        sessionId: _sessionId,
+        fresh: fresh);
+  }
+
+  void recordPoseValidity() {
+    final trace = timeline;
+    if (trace == null) return;
+    final value = poseValidity;
+    final previous = _lastRecordedValidity;
+    if (_lastValidityRound == trace.round &&
+        previous?.state == value.state &&
+        setEquals(previous?.reasons, value.reasons)) return;
+    _lastRecordedValidity = value;
+    _lastValidityRound = trace.round;
+    trace.note('poseValidity', value.state.name,
+        result: _result,
+        geometry: _geometry,
+        details: {'poseValidity': value.toJson()});
+  }
+
   bool get firstInferenceSucceeded => _firstSuccess != null;
   VisionResultPhase get phase => _phase;
   VisionResultStatus? get lastStatus => _lastStatus;
@@ -378,6 +416,7 @@ class VisionSessionController extends ChangeNotifier {
     }
     _clearResult(reason: event.subjects!.isEmpty ? 'noPerson' : null);
     _result = event;
+    _resultDeadline = received + resultLifetime - age;
     _lastStatus = status;
     _phase = status == VisionResultStatus.partial
         ? VisionResultPhase.partial
@@ -406,6 +445,9 @@ class VisionSessionController extends ChangeNotifier {
     _expiry?.cancel();
     _expiry = null;
     _result = null;
+    _resultDeadline = null;
+    _validityKey = null;
+    _validity = null;
     _lastStatus = null;
     _phase = phase;
   }
@@ -413,8 +455,9 @@ class VisionSessionController extends ChangeNotifier {
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
         'buildStage': const String.fromEnvironment('VISION_BUILD_STAGE',
-            defaultValue: 'W05.5-B1-R1'),
+            defaultValue: 'W05.5-B2'),
         if (timeline != null) 'timeline': timeline!.export(),
+        if (timeline != null) 'poseValidity': poseValidity.toJson(),
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
