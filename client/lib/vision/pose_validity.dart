@@ -58,12 +58,16 @@ class PoseValidityRules {
 
 class PoseValidity {
   PoseValidity._(
-      this.state, Set<PoseValidityReason> reasons, this.visiblePoints)
+      this.state, Set<PoseValidityReason> reasons, this.visiblePoints,
+      [this.torsoAnchor])
       : reasons = Set.unmodifiable(reasons);
 
   final PoseValidityState state;
   final Set<PoseValidityReason> reasons;
   final int? visiblePoints;
+  // Upright crop coordinates in units of its short side. Used only for
+  // comparing eligible raw observations within the same preview geometry.
+  final ({double x, double y, double scale})? torsoAnchor;
 
   bool get canGuidePosition =>
       state == PoseValidityState.upperBodyUsable ||
@@ -213,8 +217,9 @@ class PoseValidityEvaluator {
         coreNearEdge = true;
       }
     }
-    PoseValidity verdict(PoseValidityState state) =>
-        PoseValidity._(state, reasons, points.length);
+    PoseValidity verdict(PoseValidityState state,
+            [({double x, double y, double scale})? anchor]) =>
+        PoseValidity._(state, reasons, points.length, anchor);
     if (coreNearEdge) reasons.add(PoseValidityReason.coreNearPreviewEdge);
     if (points.isEmpty) {
       reasons.add(PoseValidityReason.limitedLocalEvidence);
@@ -286,6 +291,18 @@ class PoseValidityEvaluator {
       reasons.add(PoseValidityReason.missingReliableTorso);
       return verdict(PoseValidityState.partialBody);
     }
+    final torsoMidpoints = <Offset>[];
+    for (final side in ['left', 'right']) {
+      final shoulder = points['${side}Shoulder'];
+      final hip = points['${side}Hip'];
+      if (shoulder != null && hip != null) {
+        torsoMidpoints.add((shoulder + hip) / 2);
+      }
+    }
+    final center = torsoMidpoints.reduce((a, b) => a + b) /
+        (torsoMidpoints.length * upright.shortestSide);
+    final anchor =
+        (x: center.dx, y: center.dy, scale: torso / upright.shortestSide);
 
     final faceVisible = _face.any(points.containsKey);
     bool hasLeg(String side) =>
@@ -305,9 +322,9 @@ class PoseValidityEvaluator {
     // Foreshortening in folded legs cannot reliably establish a
     // full-body outline. They can still have usable upper-body evidence.
     if (coreVisible && !cropUncertain && !compressedLegs) {
-      return verdict(PoseValidityState.fullBodyCandidate);
+      return verdict(PoseValidityState.fullBodyCandidate, anchor);
     }
     if (!coreVisible) reasons.add(PoseValidityReason.incompleteBodyLandmarks);
-    return verdict(PoseValidityState.upperBodyUsable);
+    return verdict(PoseValidityState.upperBodyUsable, anchor);
   }
 }

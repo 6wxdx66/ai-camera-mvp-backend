@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import 'guidance_eligibility.dart';
 import 'pose_validity.dart';
 import 'vision_event.dart';
 import 'vision_event_parser.dart';
@@ -30,10 +31,47 @@ class VisionSessionController extends ChangeNotifier {
     this.resultLifetime = const Duration(milliseconds: 450),
     Duration Function()? elapsed,
     this.timeline,
-  }) : _elapsed = elapsed ?? (Stopwatch()..start()).elapsedReader;
+    bool trackGuidance = false,
+  })  : _guidance = trackGuidance || timeline != null
+            ? GuidanceEligibilityTracker()
+            : null,
+        _elapsed = elapsed ?? (Stopwatch()..start()).elapsedReader;
 
   final Duration resultLifetime;
   final VisionTimeline? timeline;
+  final GuidanceEligibilityTracker? _guidance;
+  (
+    int,
+    GuidanceState,
+    GuidanceReason,
+    GuidanceState,
+    GuidanceReason,
+    GuidanceReason
+  )? _guidanceTraceKey;
+
+  /// Debug observation today. A future guidance controller must opt in.
+  GuidanceEligibility? get guidanceEligibility =>
+      _guidance?.snapshot(_elapsed());
+
+  void recordGuidanceEligibility() {
+    final trace = timeline;
+    final value = guidanceEligibility;
+    if (trace == null || value == null) return;
+    final key = (
+      trace.round,
+      value.position.state,
+      value.position.reason,
+      value.fullBody.state,
+      value.fullBody.reason,
+      value.lastReset
+    );
+    if (_guidanceTraceKey == key) return;
+    _guidanceTraceKey = key;
+    trace.note('guidanceEligibility', value.fullBody.state.name,
+        result: _result,
+        geometry: _geometry,
+        details: {'guidanceEligibility': value.toJson()});
+  }
 
   void _diagnose(String kind, String reason,
       {VisionResultEvent? event,
@@ -182,12 +220,20 @@ class VisionSessionController extends ChangeNotifier {
 
   void stop({String reason = 'sessionStopped'}) {
     timeline?.boundary(reason);
-    _reset(VisionState.stopped);
+    _reset(VisionState.stopped,
+        guidanceReason: switch (reason) {
+          'orientationChange' ||
+          'aspectChange' =>
+            GuidanceReason.geometryChanged,
+          'background' || 'secondaryPage' => GuidanceReason.modelUnavailable,
+          _ => GuidanceReason.sessionChanged,
+        });
     notifyListeners();
   }
 
-  void _reset(VisionState state) {
-    _clearResult();
+  void _reset(VisionState state,
+      {GuidanceReason guidanceReason = GuidanceReason.sessionChanged}) {
+    _clearResult(guidanceReason: guidanceReason);
     _pending.clear();
     _samples.clear();
     _nativeAges.clear();
@@ -211,7 +257,7 @@ class VisionSessionController extends ChangeNotifier {
     if (!_changingGeometry) _previousGeometry = _geometry;
     _changingGeometry = true;
     _geometry = null;
-    _clearResult();
+    _clearResult(guidanceReason: GuidanceReason.geometryChanged);
     notifyListeners();
   }
 
@@ -414,9 +460,28 @@ class VisionSessionController extends ChangeNotifier {
           knownAgeMs: (resultLifetime - remaining).inMilliseconds);
       timeline!.displayReason = reason;
     }
-    _clearResult(reason: event.subjects!.isEmpty ? 'noPerson' : null);
+    _clearResult(
+        reason: event.subjects!.isEmpty ? 'noPerson' : null,
+        replacingResult: true);
     _result = event;
-    _resultDeadline = received + resultLifetime - age;
+    final deadline = received + resultLifetime - age;
+    _resultDeadline = deadline;
+    if (_guidance case final tracker?) {
+      final now = _elapsed();
+      if (now >= deadline) {
+        tracker.invalidate(GuidanceReason.expired);
+      } else {
+        tracker.observe(
+            frame: event,
+            sessionId: _sessionId!,
+            geometryId: _geometry!.geometryId,
+            validity: poseValidity,
+            receipt: received,
+            now: now,
+            deadline: deadline);
+      }
+      recordGuidanceEligibility();
+    }
     _lastStatus = status;
     _phase = status == VisionResultStatus.partial
         ? VisionResultPhase.partial
@@ -435,7 +500,21 @@ class VisionSessionController extends ChangeNotifier {
   }
 
   void _clearResult(
-      {VisionResultPhase phase = VisionResultPhase.waiting, String? reason}) {
+      {VisionResultPhase phase = VisionResultPhase.waiting,
+      String? reason,
+      GuidanceReason? guidanceReason,
+      bool replacingResult = false}) {
+    if (!replacingResult) {
+      _guidance?.invalidate(guidanceReason ??
+          switch (reason) {
+            'timer' || 'expiredEmptyResult' => GuidanceReason.expired,
+            'geometryChanged' => GuidanceReason.geometryChanged,
+            'modelNotReady' ||
+            'inferenceFailed' =>
+              GuidanceReason.modelUnavailable,
+            _ => GuidanceReason.awaitingEvidence,
+          });
+    }
     if (reason != null && timeline != null) {
       timeline!.displayReason = reason;
       if (_result?.subjects?.isNotEmpty == true) {
@@ -455,9 +534,11 @@ class VisionSessionController extends ChangeNotifier {
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
         'buildStage': const String.fromEnvironment('VISION_BUILD_STAGE',
-            defaultValue: 'W05.5-B2'),
+            defaultValue: 'W05.5-B2-R1'),
         if (timeline != null) 'timeline': timeline!.export(),
         if (timeline != null) 'poseValidity': poseValidity.toJson(),
+        if (guidanceEligibility case final eligibility?)
+          'guidanceEligibility': eligibility.toJson(),
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
@@ -496,6 +577,7 @@ class VisionSessionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _guidance?.invalidate(GuidanceReason.modelUnavailable);
     _expiry?.cancel();
     super.dispose();
   }

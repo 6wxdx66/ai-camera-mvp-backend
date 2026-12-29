@@ -162,7 +162,7 @@ void main() {
     await tester.tap(find.byTooltip('AI视觉诊断'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('复制AI视觉诊断'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('坐标校准'), 45);
+    await tester.scrollUntilVisible(find.text('坐标校准').hitTestable(), 45);
     await tester.runAsync(() async {
       await tester.tap(find.text('坐标校准'));
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -373,7 +373,8 @@ void main() {
     expect(json['geometry']['geometryId'], json['currentResult']['geometryId']);
     expect(json['currentResult']['frameId'], 3);
     expect(find.text('复制完整AI诊断'), findsOneWidget);
-    expect(json['buildStage'], 'W05.5-B2');
+    expect(json['buildStage'], 'W05.5-B2-R1');
+    expect(json['guidanceEligibility']['fullBody']['state'], 'unavailable');
     expect(json['poseValidity']['state'], 'insufficientEvidence');
     expect(json['timeline']['events'], isNotEmpty);
     expect(json['timeline']['summaryOnly'], isNull);
@@ -419,6 +420,22 @@ void main() {
     expect(summaryJson['timeline'], isNot(contains('events')));
     expect(summaryJson['poseValidity'], fullBeforeSummary['poseValidity']);
     expect(summaryJson['currentResult'], fullBeforeSummary['currentResult']);
+    const document = MethodChannel('guangji/debug_vision_document');
+    addTearDown(() => messenger.setMockMethodCallHandler(document, null));
+    Map? exported;
+    messenger.setMockMethodCallHandler(document, (call) async {
+      final bytes = (call.arguments as Map)['bytes'] as List<int>;
+      exported = jsonDecode(utf8.decode(bytes)) as Map;
+      return 'cancelled';
+    });
+    final export = find.text('导出AI诊断文件');
+    await tester.ensureVisible(export);
+    await tester.tap(export.hitTestable());
+    await tester.pump();
+    expect(exported?['document']['kind'], 'completeRetainedTimeline');
+    expect(exported?['timeline']['events'], isNotEmpty);
+    expect(
+        exported?['guidanceEligibility']['fullBody']['state'], 'unavailable');
     await tester.scrollUntilVisible(find.text('全关').hitTestable(), -40);
     await tester.tap(find.text('全关'));
     await tester.pump();

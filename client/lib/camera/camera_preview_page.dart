@@ -295,6 +295,7 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
                 ? 'sessionOrGeometryChanged'
                 : _vision.phase.name);
     _vision.recordPoseValidity();
+    _vision.recordGuidanceEligibility();
     final resets = _stabilizer.resetCount;
     if (resets != _lastEmaResetTotal) {
       _lastEmaResetTotal = resets;

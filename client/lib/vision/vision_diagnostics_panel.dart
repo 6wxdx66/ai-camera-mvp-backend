@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'guidance_eligibility.dart';
 import 'pose_validity.dart';
+import 'vision_diagnostic_export.dart';
 import 'vision_event.dart';
 import 'vision_pose_overlay.dart';
 import 'vision_session_controller.dart';
@@ -33,6 +35,7 @@ class VisionDiagnosticsPanel extends StatefulWidget {
 
 class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
   late final Timer _refresh;
+  final _documents = VisionDiagnosticExporter();
 
   @override
   void initState() {
@@ -48,10 +51,29 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
     super.dispose();
   }
 
+  Map<String, Object?> _snapshot() => widget.controller.diagnostics()
+    ..['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio}
+    ..['overlay'] = widget.overlayDiagnostics();
+
+  Future<void> _saveDocument() async {
+    if (_documents.saving) return;
+    final pending = _documents.save(_snapshot());
+    setState(() {});
+    final outcome = await pending;
+    if (!mounted) return;
+    setState(() {});
+    final message = switch (outcome) {
+      VisionDocumentOutcome.saved => '完整AI诊断文件已保存',
+      VisionDocumentOutcome.cancelled => '已取消导出，未写入文件',
+      VisionDocumentOutcome.busy => '已有导出正在进行',
+      VisionDocumentOutcome.failed => 'AI诊断文件导出失败，可重试',
+    };
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _copy({bool summary = false}) async {
-    final data = widget.controller.diagnostics();
-    data['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio};
-    data['overlay'] = widget.overlayDiagnostics();
+    final data = _snapshot();
     final timeline = data['timeline'];
     if (summary && timeline is Map<String, Object?>) {
       timeline.remove('events');
@@ -211,10 +233,16 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                           PoseValidityState.fullBodyCandidate => '全身候选',
                         };
                         final trace = v.timeline;
+                        final eligibility = v.guidanceEligibility;
                         final values = [
                           if (trace != null)
                             '第${trace.round}轮 · ${trace.mode.toUpperCase()} · T+${(trace.nowMs / 1000).toStringAsFixed(1)}s',
                           '姿态条件 $quality${verdict.reasons.isEmpty ? '' : ' · ${verdict.reasons.map((r) => r.name).join(', ')}'}',
+                          if (eligibility != null) ...[
+                            '位置 ${_eligibilityText(eligibility.position)}',
+                            '全身 ${_eligibilityText(eligibility.fullBody)}',
+                            '资格重置 ${eligibility.lastReset.name}',
+                          ],
                           '模型 $model · 首次推理 ${v.firstInferenceSucceeded ? '成功' : '等待'}',
                           '$status${v.lastStatus == VisionResultStatus.skipped && v.result != null ? ' · 最新帧跳过' : ''}',
                           '人数 ${v.personCount ?? '—'} · 有效点 ${v.validPointCount ?? '—'}',
@@ -233,6 +261,9 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                       }),
                   if (widget.controller.timeline != null)
                     Wrap(children: [
+                      TextButton(
+                          onPressed: _documents.saving ? null : _saveDocument,
+                          child: const Text('导出AI诊断文件')),
                       TextButton(
                           onPressed: () {
                             widget.controller.timeline!.reset();
@@ -338,6 +369,15 @@ class _VisionCompactDiagnosticsState extends State<VisionCompactDiagnostics> {
           )),
     );
   }
+}
+
+String _eligibilityText(GuidanceCapability gate) {
+  final label = switch (gate.state) {
+    GuidanceState.unavailable => '不可用',
+    GuidanceState.pending => '等待确认',
+    GuidanceState.confirmed => '可用',
+  };
+  return '$label · ${gate.frames}帧 · ${gate.reason.name}';
 }
 
 String _metric(double? value, String unit) =>
