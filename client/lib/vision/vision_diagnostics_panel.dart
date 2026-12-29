@@ -77,6 +77,8 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
     final timeline = data['timeline'];
     if (summary && timeline is Map<String, Object?>) {
       timeline.remove('events');
+      final critical = timeline['critical'];
+      if (critical is Map<String, Object?>) critical.remove('events');
       timeline['summaryOnly'] = true;
     }
     final text = jsonEncode(data);

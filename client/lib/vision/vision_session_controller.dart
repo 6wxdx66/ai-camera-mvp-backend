@@ -534,7 +534,7 @@ class VisionSessionController extends ChangeNotifier {
   Map<String, Object?> diagnostics() => {
         'diagnosticVersion': 1,
         'buildStage': const String.fromEnvironment('VISION_BUILD_STAGE',
-            defaultValue: 'W05.5-B2-R1'),
+            defaultValue: 'W05.5-C1'),
         if (timeline != null) 'timeline': timeline!.export(),
         if (timeline != null) 'poseValidity': poseValidity.toJson(),
         if (guidanceEligibility case final eligibility?)

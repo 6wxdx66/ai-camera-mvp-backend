@@ -2,6 +2,72 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/vision/vision_timeline.dart';
 
 void main() {
+  test('critical transitions and long gaps survive ordinary ring eviction', () {
+    var ms = 0;
+    final trace =
+        VisionTimeline(elapsed: () => Duration(milliseconds: ms), capacity: 2);
+    trace.sessionStarted();
+    trace.note('poseValidity', 'partialBody');
+    trace.note('poseValidity', 'fullBodyCandidate');
+    void guidance(bool confirmed) {
+      trace.note('guidanceEligibility', 'observed', details: {
+        'guidanceEligibility': {
+          'position': {'state': confirmed ? 'confirmed' : 'pending'},
+          'fullBody': {'state': confirmed ? 'confirmed' : 'pending'},
+        },
+      });
+    }
+
+    guidance(true);
+    trace.projection(true, 'drawable');
+    ms = 100;
+    trace.projection(false, 'timer');
+    guidance(false);
+    ms = 600;
+    trace.projection(false, 'expiredOnArrival');
+    ms = 1200;
+    trace.projection(true, 'drawable');
+    for (var i = 0; i < 300; i++) {
+      ms += 150;
+      trace.note('result', 'person');
+    }
+    final export = trace.export();
+    expect((export['events'] as List).length, 2);
+    final critical = export['critical'] as Map;
+    final events = (critical['events'] as List).cast<Map>();
+    expect(events.map((e) => e['eventType']), [
+      'boundary',
+      'poseValidity',
+      'guidanceEligibility',
+      'guidanceEligibility',
+      'continuousGapEnded',
+    ]);
+    expect(events.last['startMs'], 100);
+    expect(events.last['endMs'], 1200);
+    expect(events.last['reasonDurationMs'],
+        {'timer': 500, 'expiredOnArrival': 600});
+    expect(critical['overwritten'], 0);
+  });
+
+  test('critical evidence has separate bounded coverage and resets by round',
+      () {
+    var ms = 0;
+    final trace = VisionTimeline(
+        elapsed: () => Duration(milliseconds: ms), criticalCapacity: 2);
+    for (final reason in ['start', 'zoom', 'background']) {
+      trace.boundary(reason);
+      ms += 100;
+    }
+    final critical = trace.export()['critical'] as Map;
+    expect(critical['overwritten'], 1);
+    expect(critical['coverage'],
+        {'fromMs': 100, 'throughMs': 200, 'copiedAtMs': 300});
+    trace.reset();
+    final reset = trace.export()['critical'] as Map;
+    expect(reset['overwritten'], 0);
+    expect((reset['events'] as List).single['reason'], 'manualStart');
+  });
+
   test('no-person dwell ends when a subject returns but cannot be painted', () {
     var ms = 0;
     final trace = VisionTimeline(elapsed: () => Duration(milliseconds: ms));

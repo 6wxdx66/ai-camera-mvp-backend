@@ -4,8 +4,12 @@ import 'vision_event.dart';
 
 /// Page-local Debug telemetry. All timeline times use the same Dart stopwatch.
 class VisionTimeline {
-  VisionTimeline({Duration Function()? elapsed, this.capacity = 240})
+  VisionTimeline(
+      {Duration Function()? elapsed,
+      this.capacity = 240,
+      this.criticalCapacity = 192})
       : assert(capacity > 0),
+        assert(criticalCapacity > 0),
         _elapsed = elapsed ?? _clock() {
     _origin = _elapsed();
   }
@@ -16,19 +20,25 @@ class VisionTimeline {
   }
 
   final Duration Function() _elapsed;
-  final int capacity;
+  final int capacity, criticalCapacity;
   late Duration _origin;
   final _events = Queue<Map<String, Object?>>();
+  final _critical = Queue<Map<String, Object?>>();
   final _counts = <String, int>{};
   final _gaps = <String, List<int>>{};
   final _continuousGaps = <String, List<int>>{};
   int _overwritten = 0, _summarized = 0, _sequence = 0, _round = 1;
+  int _criticalOverwritten = 0;
   int _session = 0, _lastOrdinary = -1000, _lastClear = 0;
   int? _pendingReplaced, _droppedBeforeInference;
   bool? _drawable;
   String? _projectionReason;
   (int, String, String)? _gap;
   int? _continuousStart;
+  final _continuousReasons = <String, int>{};
+  String? _lastObservedBody;
+  bool _sawFullCandidate = false;
+  bool _positionConfirmed = false, _fullBodyConfirmed = false;
   String mode = 'raw';
   String displayReason = 'waiting';
   double? zoom;
@@ -41,6 +51,8 @@ class VisionTimeline {
     _origin = _elapsed();
     _round++;
     _events.clear();
+    _critical.clear();
+    _criticalOverwritten = 0;
     _counts.clear();
     _gaps.clear();
     _continuousGaps.clear();
@@ -49,6 +61,10 @@ class VisionTimeline {
     _pendingReplaced = _droppedBeforeInference = null;
     _gap = null;
     _continuousStart = null;
+    _continuousReasons.clear();
+    _lastObservedBody = null;
+    _sawFullCandidate = false;
+    _positionConfirmed = _fullBodyConfirmed = false;
     note('round', 'manualStart');
   }
 
@@ -109,7 +125,7 @@ class VisionTimeline {
         0,
         (count, subject) =>
             count + subject.keypoints.where((p) => p.valid).length);
-    _events.addLast({
+    final event = <String, Object?>{
       'tMs': now,
       'seq': ++_sequence,
       'eventType': kind,
@@ -148,13 +164,54 @@ class VisionTimeline {
           'ageAtInferenceStartMs',
           'callbackDispatchMs',
           'pendingReplacedCount',
+          'busyBeforePreprocessCount',
+          'preprocessStartedCount',
           'droppedBeforeInferenceCount',
           'droppedStaleGeometryCount',
         ])
           if (result.performance[key] != null) key: result.performance[key],
       },
       ...?details,
-    });
+    };
+    _events.addLast(event);
+    if (_isCritical(event)) {
+      if (_critical.length == criticalCapacity) {
+        _critical.removeFirst();
+        _criticalOverwritten++;
+      }
+      _critical.addLast(event);
+    }
+  }
+
+  bool _isCritical(Map<String, Object?> event) {
+    switch (event['eventType']) {
+      case 'round':
+      case 'boundary':
+      case 'geometry':
+        return true;
+      case 'poseValidity':
+        final previous = _lastObservedBody;
+        final next = _lastObservedBody = event['reason'] as String;
+        if (next != 'fullBodyCandidate') return false;
+        final first = !_sawFullCandidate;
+        _sawFullCandidate = true;
+        return first ||
+            previous == 'partialBody' ||
+            previous == 'upperBodyUsable';
+      case 'guidanceEligibility':
+        final value = event['guidanceEligibility'] as Map?;
+        final position = (value?['position'] as Map?)?['state'] == 'confirmed';
+        final fullBody = (value?['fullBody'] as Map?)?['state'] == 'confirmed';
+        final changed =
+            position != _positionConfirmed || fullBody != _fullBodyConfirmed;
+        _positionConfirmed = position;
+        _fullBodyConfirmed = fullBody;
+        return changed;
+      case 'continuousGapEnded':
+        return (event['durationMs'] as int) > 500;
+      default:
+        return false;
+    }
   }
 
   /// Called from the existing painter. Only state/reason transitions are recorded.
@@ -171,6 +228,7 @@ class VisionTimeline {
     }
     if (!drawable && previous == true) {
       _continuousStart = now;
+      _continuousReasons.clear();
       _gap = (now, reason, mode);
       _lastClear = _sequence + 1;
       note('overlayHidden', reason, result: result, geometry: geometry);
@@ -203,6 +261,7 @@ class VisionTimeline {
       'durationMs': duration,
       'startMode': startMode,
       'interrupted': interrupted,
+      'reasonDurationMs': Map.of(_continuousReasons),
     });
   }
 
@@ -214,6 +273,8 @@ class VisionTimeline {
     final (start, trigger, startMode) = gap;
     final duration = end - start;
     if (duration == 0) return;
+    _continuousReasons.update(trigger, (value) => value + duration,
+        ifAbsent: () => duration);
     final category =
         '$startMode.$trigger.${interrupted ? 'interrupted' : 'recovered'}';
     _accumulate(_gaps, category, duration);
@@ -257,6 +318,17 @@ class VisionTimeline {
         'copiedAtMs': now
       },
       'counts': Map.of(_counts),
+      'critical': {
+        'capacity': criticalCapacity,
+        'overwritten': _criticalOverwritten,
+        'hasOverwritten': _criticalOverwritten > 0,
+        'coverage': {
+          'fromMs': _critical.firstOrNull?['tMs'],
+          'throughMs': _critical.lastOrNull?['tMs'],
+          'copiedAtMs': now,
+        },
+        'events': _critical.toList(),
+      },
       'gaps': {
         for (final e in _gaps.entries)
           e.key: {

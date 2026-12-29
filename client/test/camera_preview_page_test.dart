@@ -373,7 +373,7 @@ void main() {
     expect(json['geometry']['geometryId'], json['currentResult']['geometryId']);
     expect(json['currentResult']['frameId'], 3);
     expect(find.text('复制完整AI诊断'), findsOneWidget);
-    expect(json['buildStage'], 'W05.5-B2-R1');
+    expect(json['buildStage'], 'W05.5-C1');
     expect(json['guidanceEligibility']['fullBody']['state'], 'unavailable');
     expect(json['poseValidity']['state'], 'insufficientEvidence');
     expect(json['timeline']['events'], isNotEmpty);

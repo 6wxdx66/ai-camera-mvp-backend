@@ -181,6 +181,8 @@ VisionResultEvent _result(_Field root, VisionEventHeader header) {
     'ageAtInferenceStartMs',
     'callbackDispatchMs',
     'pendingReplacedCount',
+    'busyBeforePreprocessCount',
+    'preprocessStartedCount',
     'droppedBeforeInferenceCount',
     'droppedStaleGeometryCount',
   ];

@@ -48,7 +48,9 @@ class VisionRuntime(
     }
     private var calibration: CalibrationRequest? = null
     private var encodingCalibration = false
-    private val pendingReplaced = AtomicInteger(0)
+    private val admission = VisionFrameAdmission()
+    private val busyBeforePreprocess = AtomicInteger(0)
+    private val preprocessStarted = AtomicInteger(0)
     private val droppedBeforeInference = AtomicInteger(0)
     private val droppedStaleGeometry = AtomicInteger(0)
     private val detectorOptions: PoseDetectorOptions by lazy {
@@ -62,8 +64,8 @@ class VisionRuntime(
     private var detector: PoseDetector? = null
     private val mailbox = Any()
     private var pending: PendingFrame? = null
-    private var drainPosted = false
     private var inFlight = false
+    @Volatile private var latestInputShape: InputShape? = null
     private var geometryId = 0
     private var currentGeometry: VisionGeometrySnapshot? = null
     private var lastPublishedFrame = 0
@@ -71,6 +73,10 @@ class VisionRuntime(
     private var currentCapabilities: Map<String, Any?>? = null
     private var currentError: Map<String, Any?>? = null
     private data class PreviewStamp(val width: Int, val height: Int, val zoom: Float?)
+    private data class InputShape(
+        val width: Int, val height: Int, val left: Int, val top: Int,
+        val right: Int, val bottom: Int, val rotation: Int,
+    )
     private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
         refreshPreview()
     }
@@ -101,6 +107,7 @@ class VisionRuntime(
         val receivedAtMs: Long,
         val preparedAtMs: Long,
         val previewStamp: PreviewStamp,
+        val inputShape: InputShape,
         val imageWidth: Int,
         val imageHeight: Int,
     )
@@ -138,7 +145,11 @@ class VisionRuntime(
         if (currentState == VisionProtocol.STATE_STOPPED) return
         synchronized(mailbox) {
             active = false
-            pending?.bitmap?.let(::recycle)
+            admission.stop()
+            pending?.let {
+                recycle(it.bitmap)
+                admission.release()
+            }
             pending = null
         }
         detachPreview()
@@ -186,12 +197,19 @@ class VisionRuntime(
      * 由 FrameAnalyzer 在分析线程调用。必须在返回前完成位图复制，ImageProxy 随后由
      * FrameAnalyzer 的 finally 关闭；本类不持有 ImageProxy。
      */
-    fun onImage(image: ImageProxy) {
-        if (!active) return
-        val view = preview ?: return
-        val frameId = frameCounter.incrementAndGet()
+    fun onImage(image: ImageProxy): Boolean {
+        if (!active) return false
+        val view = preview ?: return false
         val receivedAt = SystemClock.elapsedRealtime()
         val crop = image.cropRect
+        val shape = InputShape(image.width, image.height, crop.left, crop.top,
+            crop.right, crop.bottom, image.imageInfo.rotationDegrees)
+        latestInputShape = shape
+        if (!admission.tryAcquire()) {
+            busyBeforePreprocess.incrementAndGet()
+            return false
+        }
+        val frameId = frameCounter.incrementAndGet()
         val geometry = VisionGeometryCalculator.fromAnalysis(
             lens = lens,
             aspectRatio = aspectRatio,
@@ -206,23 +224,33 @@ class VisionRuntime(
             previewHeight = view.height,
             previewMirrored = lens == "front",
             zoomRatio = view.zoom,
-        ) ?: return
+        )
+        if (geometry == null) {
+            admission.release()
+            return true
+        }
+        preprocessStarted.incrementAndGet()
         val bitmap = try {
             uprightCropBitmap(image)
         } catch (_: Throwable) {
-            mainHandler.post { publishPreprocessFailure(geometry, view, frameId, receivedAt) }
-            return
+            if (!mainHandler.post {
+                    try {
+                        if (latestInputShape == shape) {
+                            publishPreprocessFailure(geometry, view, frameId, receivedAt)
+                        }
+                    } finally {
+                        admission.release()
+                    }
+                }) admission.release()
+            return true
         }
         val preparedAt = SystemClock.elapsedRealtime()
         synchronized(mailbox) {
             if (!active || preview !== view) {
                 if (active) droppedStaleGeometry.incrementAndGet()
                 recycle(bitmap)
-                return
-            }
-            pending?.bitmap?.let {
-                pendingReplaced.incrementAndGet()
-                recycle(it)
+                admission.release()
+                return true
             }
             pending =
                 PendingFrame(
@@ -232,17 +260,17 @@ class VisionRuntime(
                     receivedAtMs = receivedAt,
                     preparedAtMs = preparedAt,
                     previewStamp = view,
+                    inputShape = shape,
                     imageWidth = bitmap.width,
                     imageHeight = bitmap.height,
                 )
-            if (!drainPosted) {
-                drainPosted = mainHandler.post { drainLatest() }
-                if (!drainPosted) {
-                    pending = null
-                    recycle(bitmap)
-                }
+            if (!mainHandler.post { drainLatest() }) {
+                pending = null
+                recycle(bitmap)
+                admission.release()
             }
         }
+        return true
     }
 
     fun requestCalibration(expectedSession: String?, expectedGeometry: Int?, reply: (Map<String, Any>?) -> Unit) {
@@ -327,21 +355,18 @@ class VisionRuntime(
 
     private fun drainLatest() {
         val frame = synchronized(mailbox) {
-            drainPosted = false
-            val next = pending ?: return
-            if (!active || next.previewStamp !== preview || next.frameId <= lastPublishedFrame) {
-                if (active && next.previewStamp !== preview) droppedStaleGeometry.incrementAndGet()
-                pending = null
-                recycle(next.bitmap)
-                return
-            }
-            if (!inFlight) pending = null
-            next
+            val prepared = pending ?: return
+            pending = null
+            prepared
+        }
+        if (!active || frame.previewStamp !== preview || frame.inputShape != latestInputShape) {
+            if (active) droppedStaleGeometry.incrementAndGet()
+            recycle(frame.bitmap)
+            admission.release()
+            return
         }
         val geometry = ensureGeometry(frame.geometry)
-        // While busy, only inspect the immutable geometry. The producer can
-        // replace and recycle the pending bitmap at any time.
-        if (!inFlight) startInference(frame.copy(geometry = geometry))
+        startInference(frame.copy(geometry = geometry))
     }
 
     private fun ensureGeometry(snapshot: VisionGeometrySnapshot): VisionGeometrySnapshot {
@@ -360,12 +385,14 @@ class VisionRuntime(
         val poseDetector = detector
         if (!active || poseDetector == null) {
             recycle(frame.bitmap)
+            admission.release()
             return
         }
         val startedAt = SystemClock.elapsedRealtime()
         if (!visionFrameCanStart(frame.receivedAtMs, startedAt)) {
             droppedBeforeInference.incrementAndGet()
             recycle(frame.bitmap)
+            admission.release()
             return
         }
         inFlight = true
@@ -391,15 +418,9 @@ class VisionRuntime(
         }
         task.addOnCompleteListener(measuredExecutor) { completed ->
             try {
-                // A queued newer crop may supersede this frame before its drain runs.
-                val next = synchronized(mailbox) { pending }
-                if (active && next != null && next.previewStamp === preview &&
-                    next.frameId > lastPublishedFrame
-                ) {
-                    ensureGeometry(next.geometry)
-                }
                 if (!isCurrent(frame)) {
                     if (active && (preview !== frame.previewStamp ||
+                        frame.inputShape != latestInputShape ||
                         currentGeometry?.geometryId != frame.geometry.geometryId)) {
                         droppedStaleGeometry.incrementAndGet()
                     }
@@ -425,7 +446,9 @@ class VisionRuntime(
                     "pendingWaitMs" to startedAt - frame.preparedAtMs,
                     "ageAtInferenceStartMs" to startedAt - frame.receivedAtMs,
                     "callbackDispatchMs" to callbackDispatchMs,
-                    "pendingReplacedCount" to pendingReplaced.get(),
+                    "pendingReplacedCount" to 0,
+                    "busyBeforePreprocessCount" to busyBeforePreprocess.get(),
+                    "preprocessStartedCount" to preprocessStarted.get(),
                     "droppedBeforeInferenceCount" to droppedBeforeInference.get(),
                     "droppedStaleGeometryCount" to droppedStaleGeometry.get(),
                 )))
@@ -434,7 +457,8 @@ class VisionRuntime(
             } finally {
                 recycle(frame.bitmap)
                 inFlight = false
-                if (active) drainLatest() else closeDetector()
+                admission.release()
+                if (!active) closeDetector()
             }
         }
         val request = calibration
@@ -455,11 +479,13 @@ class VisionRuntime(
         } finally {
             recycle(frame.bitmap)
             inFlight = false
+            admission.release()
         }
     }
 
     private fun isCurrent(frame: PendingFrame): Boolean =
         active && preview === frame.previewStamp &&
+            frame.inputShape == latestInputShape &&
             currentGeometry?.geometryId == frame.geometry.geometryId &&
             frame.frameId > lastPublishedFrame
 

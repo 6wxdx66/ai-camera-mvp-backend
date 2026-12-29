@@ -15,7 +15,7 @@ class FrameAnalyzer(
     private val intervalMs: Long = 500L,
     private val onFrame: (Map<String, Any?>) -> Unit,
     private val visionIntervalMs: Long = 150L,
-    private val onVisionFrame: ((ImageProxy) -> Unit)? = null,
+    private val onVisionFrame: ((ImageProxy) -> Boolean)? = null,
 ) : ImageAnalysis.Analyzer {
     private var lastEmitMs = 0L
     private var lastVisionMs = 0L
@@ -75,9 +75,8 @@ class FrameAnalyzer(
             }
 
             if (emitVision) {
-                lastVisionMs = now
                 try {
-                    onVisionFrame.invoke(image)
+                    if (onVisionFrame.invoke(image)) lastVisionMs = now
                 } catch (_: Throwable) {
                     // 视觉失败不能阻塞亮度/预览；由 VisionRuntime 自己报告可恢复错误。
                 }
