@@ -39,6 +39,7 @@ class VisionTimeline {
   String? _lastObservedBody;
   bool _sawFullCandidate = false;
   bool _positionConfirmed = false, _fullBodyConfirmed = false;
+  bool _positionAdmitted = false, _fullBodyAdmitted = false;
   String mode = 'raw';
   String displayReason = 'waiting';
   double? zoom;
@@ -65,6 +66,7 @@ class VisionTimeline {
     _lastObservedBody = null;
     _sawFullCandidate = false;
     _positionConfirmed = _fullBodyConfirmed = false;
+    _positionAdmitted = _fullBodyAdmitted = false;
     note('round', 'manualStart');
   }
 
@@ -202,10 +204,19 @@ class VisionTimeline {
         final value = event['guidanceEligibility'] as Map?;
         final position = (value?['position'] as Map?)?['state'] == 'confirmed';
         final fullBody = (value?['fullBody'] as Map?)?['state'] == 'confirmed';
-        final changed =
-            position != _positionConfirmed || fullBody != _fullBodyConfirmed;
+        final admission = event['guidanceAdmission'] as Map?;
+        final positionAdmitted =
+            (admission?['position'] as Map?)?['wouldAdmit'] == true;
+        final fullBodyAdmitted =
+            (admission?['fullBody'] as Map?)?['wouldAdmit'] == true;
+        final changed = position != _positionConfirmed ||
+            fullBody != _fullBodyConfirmed ||
+            positionAdmitted != _positionAdmitted ||
+            fullBodyAdmitted != _fullBodyAdmitted;
         _positionConfirmed = position;
         _fullBodyConfirmed = fullBody;
+        _positionAdmitted = positionAdmitted;
+        _fullBodyAdmitted = fullBodyAdmitted;
         return changed;
       case 'continuousGapEnded':
         return (event['durationMs'] as int) > 500;

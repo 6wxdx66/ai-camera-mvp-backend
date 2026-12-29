@@ -236,6 +236,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                         };
                         final trace = v.timeline;
                         final eligibility = v.guidanceEligibility;
+                        final admission = v.guidanceAdmission;
                         final values = [
                           if (trace != null)
                             '第${trace.round}轮 · ${trace.mode.toUpperCase()} · T+${(trace.nowMs / 1000).toStringAsFixed(1)}s',
@@ -244,6 +245,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                             '位置 ${_eligibilityText(eligibility.position)}',
                             '全身 ${_eligibilityText(eligibility.fullBody)}',
                             '资格重置 ${eligibility.lastReset.name}',
+                            '假设准入 · 位置 ${admission.position.reason.name} · 全身 ${admission.fullBody.reason.name} · 正式关闭',
                           ],
                           '模型 $model · 首次推理 ${v.firstInferenceSucceeded ? '成功' : '等待'}',
                           '$status${v.lastStatus == VisionResultStatus.skipped && v.result != null ? ' · 最新帧跳过' : ''}',

@@ -30,9 +30,11 @@ typedef GuidanceCapability = ({
 });
 
 class GuidanceEligibility {
-  const GuidanceEligibility(this.position, this.fullBody, this.lastReset);
+  const GuidanceEligibility(this.position, this.fullBody, this.lastReset,
+      {this.evidenceFrame});
   final GuidanceCapability position, fullBody;
   final GuidanceReason lastReset;
+  final VisionResultEvent? evidenceFrame;
 
   Map<String, Object?> toJson() {
     Map<String, Object?> encode(GuidanceCapability gate) => {
@@ -79,6 +81,7 @@ class GuidanceEligibilityTracker {
   (String, int)? _scope;
   int? _lastFrame, _lastNativeMs;
   Duration? _lastReceipt, _deadline;
+  VisionResultEvent? _evidenceFrame;
   ({double x, double y, double scale})? _anchor;
   GuidanceReason _lastReset = GuidanceReason.awaitingEvidence;
 
@@ -87,6 +90,7 @@ class GuidanceEligibilityTracker {
     _fullBody.reset(reason);
     _anchor = null;
     _deadline = null;
+    _evidenceFrame = null;
     _lastReset = reason;
   }
 
@@ -162,6 +166,7 @@ class GuidanceEligibilityTracker {
     }
 
     _deadline = deadline;
+    _evidenceFrame = frame;
     _anchor = current;
     _position.add(native, receipt);
     if (validity.canAssessFullBody) {
@@ -180,6 +185,7 @@ class GuidanceEligibilityTracker {
       _position.evaluate(rules.positionFrames, rules.positionSpanMs),
       _fullBody.evaluate(rules.fullBodyFrames, rules.fullBodySpanMs),
       _lastReset,
+      evidenceFrame: _evidenceFrame,
     );
   }
 }

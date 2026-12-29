@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import 'guidance_admission.dart';
 import 'guidance_eligibility.dart';
 import 'pose_validity.dart';
 import 'vision_event.dart';
@@ -46,31 +47,56 @@ class VisionSessionController extends ChangeNotifier {
     GuidanceReason,
     GuidanceState,
     GuidanceReason,
-    GuidanceReason
+    GuidanceReason,
+    GuidanceAdmissionDecision,
+    GuidanceAdmissionDecision
   )? _guidanceTraceKey;
 
-  /// Debug observation today. A future guidance controller must opt in.
+  /// Cross-frame candidate evidence for diagnostics.
   GuidanceEligibility? get guidanceEligibility =>
       _guidance?.snapshot(_elapsed());
 
-  void recordGuidanceEligibility() {
+  GuidanceAdmission get guidanceAdmission {
+    final now = _elapsed();
+    return _admissionAt(_guidance?.snapshot(now), now);
+  }
+
+  GuidanceAdmission _admissionAt(
+          GuidanceEligibility? eligibility, Duration now) =>
+      GuidanceAdmission.evaluate(
+          eligibility: eligibility,
+          currentFrame: _result,
+          evidence: _poseValidityAt(now));
+
+  void recordGuidanceEligibility() => _recordGuidanceEligibility(_result);
+
+  void _recordGuidanceEligibility(VisionResultEvent? frame) {
     final trace = timeline;
-    final value = guidanceEligibility;
-    if (trace == null || value == null) return;
+    if (trace == null) return;
+    final now = _elapsed();
+    final value = _guidance!.snapshot(now);
+    final admission = _admissionAt(value, now);
     final key = (
       trace.round,
       value.position.state,
       value.position.reason,
       value.fullBody.state,
       value.fullBody.reason,
-      value.lastReset
+      value.lastReset,
+      admission.position,
+      admission.fullBody
     );
     if (_guidanceTraceKey == key) return;
     _guidanceTraceKey = key;
     trace.note('guidanceEligibility', value.fullBody.state.name,
-        result: _result,
+        result: frame,
         geometry: _geometry,
-        details: {'guidanceEligibility': value.toJson()});
+        details: {
+          if (frame != null)
+            'frameRole': identical(frame, _result) ? 'current' : 'cleared',
+          'guidanceEligibility': value.toJson(),
+          'guidanceAdmission': admission.toJson(),
+        });
   }
 
   void _diagnose(String kind, String reason,
@@ -131,9 +157,11 @@ class VisionSessionController extends ChangeNotifier {
 
   /// Current raw evidence for callers implementing guidance. An elapsed
   /// deadline invalidates evidence even before the UI expiry callback runs.
-  PoseValidity get poseValidity {
+  PoseValidity get poseValidity => _poseValidityAt(_elapsed());
+
+  PoseValidity _poseValidityAt(Duration now) {
     final deadline = _resultDeadline;
-    final fresh = deadline != null && _elapsed() < deadline;
+    final fresh = deadline != null && now < deadline;
     final key = (_result, _geometry, _sessionId, fresh);
     if (key == _validityKey) return _validity!;
     _validityKey = key;
@@ -475,7 +503,7 @@ class VisionSessionController extends ChangeNotifier {
             frame: event,
             sessionId: _sessionId!,
             geometryId: _geometry!.geometryId,
-            validity: poseValidity,
+            validity: _poseValidityAt(now),
             receipt: received,
             now: now,
             deadline: deadline);
@@ -504,6 +532,7 @@ class VisionSessionController extends ChangeNotifier {
       String? reason,
       GuidanceReason? guidanceReason,
       bool replacingResult = false}) {
+    final clearedFrame = _result;
     if (!replacingResult) {
       _guidance?.invalidate(guidanceReason ??
           switch (reason) {
@@ -529,6 +558,9 @@ class VisionSessionController extends ChangeNotifier {
     _validity = null;
     _lastStatus = null;
     _phase = phase;
+    if (!replacingResult && clearedFrame != null) {
+      _recordGuidanceEligibility(clearedFrame);
+    }
   }
 
   Map<String, Object?> diagnostics() => {
@@ -539,6 +571,7 @@ class VisionSessionController extends ChangeNotifier {
         if (timeline != null) 'poseValidity': poseValidity.toJson(),
         if (guidanceEligibility case final eligibility?)
           'guidanceEligibility': eligibility.toJson(),
+        if (timeline != null) 'guidanceAdmission': guidanceAdmission.toJson(),
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,

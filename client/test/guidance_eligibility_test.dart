@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:photo_app/vision/guidance_admission.dart';
 import 'package:photo_app/vision/guidance_eligibility.dart';
 import 'package:photo_app/vision/pose_validity.dart';
 import 'package:photo_app/vision/vision_event.dart';
 import 'package:photo_app/vision/vision_pose_stabilizer.dart';
 import 'package:photo_app/vision/vision_session_controller.dart';
+import 'package:photo_app/vision/vision_timeline.dart';
 
 // Synthetic points exercise policy, without reproducing any device frame.
 const _body = <String, (double, double)>{
@@ -21,8 +23,13 @@ const _body = <String, (double, double)>{
   'rightAnkle': (.57, .87),
 };
 
-List<VisionKeypoint> _points({required bool half, double shift = 0}) => [
-      for (final e in _body.entries)
+List<VisionKeypoint> _points({
+  required bool half,
+  double shift = 0,
+  Map<String, (double, double)> layout = _body,
+}) =>
+    [
+      for (final e in layout.entries)
         if (!half || !(e.key.endsWith('Knee') || e.key.endsWith('Ankle')))
           VisionKeypoint(
               name: e.key,
@@ -53,9 +60,14 @@ class _Scenario {
   String session = 'current';
   int geometry = 1;
   int now = 0;
+  VisionResultEvent? latestFrame;
+  late PoseValidity latestValidity;
 
   GuidanceEligibility get value =>
       tracker.snapshot(Duration(milliseconds: now));
+
+  GuidanceAdmission get admission => GuidanceAdmission.evaluate(
+      eligibility: value, currentFrame: latestFrame, evidence: latestValidity);
 
   void frame(int id, int native, int at,
       {bool half = false,
@@ -65,6 +77,7 @@ class _Scenario {
       int? fromGeometry,
       int? validUntil,
       int? observedAt,
+      Map<String, (double, double)> layout = _body,
       VisionResultStatus status = VisionResultStatus.ok}) {
     now = observedAt ?? at;
     final event = VisionResultEvent(_header(from ?? session),
@@ -78,9 +91,11 @@ class _Scenario {
             : [
                 VisionSubject(
                     subjectId: 'person-1',
-                    keypoints: _points(half: half, shift: shift))
+                    keypoints:
+                        _points(half: half, shift: shift, layout: layout))
               ]);
-    final validity = const PoseValidityEvaluator().evaluate(
+    latestFrame = event;
+    latestValidity = const PoseValidityEvaluator().evaluate(
         result: event,
         geometry: _geometry(session, geometry),
         sessionId: session,
@@ -89,7 +104,7 @@ class _Scenario {
         frame: event,
         sessionId: session,
         geometryId: geometry,
-        validity: validity,
+        validity: latestValidity,
         receipt: Duration(milliseconds: at),
         now: Duration(milliseconds: now),
         deadline: Duration(milliseconds: validUntil ?? at + 410));
@@ -97,6 +112,115 @@ class _Scenario {
 }
 
 void main() {
+  test('confirmed alone cannot authorize even hypothetical guidance', () {
+    final confirmed = _Scenario()
+      ..frame(1, 1000, 0)
+      ..frame(2, 1220, 220)
+      ..frame(3, 1320, 320);
+    final current = _Scenario()..frame(4, 1480, 480);
+    GuidanceAdmission evaluate(
+            PoseValidity evidence, VisionResultEvent? frame) =>
+        GuidanceAdmission.evaluate(
+            eligibility: confirmed.value,
+            currentFrame: frame,
+            evidence: evidence);
+
+    var decision = evaluate(current.latestValidity, current.latestFrame);
+    expect(
+        decision.position.reason, GuidanceAdmissionReason.rawEvidenceMismatch);
+    expect(
+        decision.fullBody.reason, GuidanceAdmissionReason.rawEvidenceMismatch);
+    decision = evaluate(current.latestValidity, null);
+    expect(decision.position.reason,
+        GuidanceAdmissionReason.rawEvidenceUnavailable);
+    current.frame(5, 1600, 600, empty: true);
+    decision = evaluate(current.latestValidity, current.latestFrame);
+    expect(decision.position.reason,
+        GuidanceAdmissionReason.rawEvidenceInsufficient);
+    expect(decision.fullBody.reason,
+        GuidanceAdmissionReason.rawEvidenceInsufficient);
+  });
+
+  final usableLayouts = {
+    'standing': _body,
+    'arms raised': {
+      ..._body,
+      'leftElbow': (.34, .24),
+      'rightElbow': (.66, .24),
+      'leftWrist': (.37, .11),
+      'rightWrist': (.63, .11),
+    },
+    'side-on': {
+      for (final e in _body.entries)
+        e.key: (.5 + (e.value.$1 - .5) * .08, e.value.$2),
+    },
+    'distant': {
+      for (final e in _body.entries)
+        e.key: (.5 + (e.value.$1 - .5) * .04, .5 + (e.value.$2 - .5) * .04),
+    },
+  };
+  for (final layout in usableLayouts.entries) {
+    test('${layout.key} can pass both hypothetical gates with formal off', () {
+      final s = _Scenario()..frame(1, 1000, 0, layout: layout.value);
+      expect(s.admission.wouldAdmitPosition, isFalse);
+      expect(s.admission.wouldAdmitFullBody, isFalse);
+      s.frame(2, 1220, 220, layout: layout.value);
+      expect(s.admission.wouldAdmitPosition, isTrue);
+      expect(s.admission.wouldAdmitFullBody, isFalse);
+      s.frame(3, 1320, 320, layout: layout.value);
+      expect(s.admission.wouldAdmitPosition, isTrue);
+      expect(s.admission.wouldAdmitFullBody, isTrue);
+      expect(s.admission.positionEnabled, isFalse);
+      expect(s.admission.fullBodyEnabled, isFalse);
+    });
+  }
+
+  test(
+      'half body preserves only position; local and empty evidence revoke both',
+      () {
+    final legs = {
+      for (final e in _body.entries)
+        if (e.key.endsWith('Hip') ||
+            e.key.endsWith('Knee') ||
+            e.key.endsWith('Ankle'))
+          e.key: e.value,
+    };
+    final s = _Scenario()
+      ..frame(1, 1000, 0, half: true)
+      ..frame(2, 1220, 220, half: true);
+    expect(s.admission.wouldAdmitPosition, isTrue);
+    expect(s.admission.wouldAdmitFullBody, isFalse);
+    s.frame(3, 1380, 380);
+    s.frame(4, 1540, 540);
+    s.frame(5, 1700, 700);
+    expect(s.admission.wouldAdmitFullBody, isTrue);
+    s.frame(6, 1860, 860, half: true);
+    expect(s.admission.wouldAdmitFullBody, isFalse);
+    expect(s.admission.fullBody.candidateReason, GuidanceReason.partialBody);
+    expect(s.admission.wouldAdmitPosition, isTrue);
+
+    s.frame(7, 2020, 1020, layout: legs);
+    expect(s.admission.wouldAdmitPosition, isFalse);
+    expect(s.admission.wouldAdmitFullBody, isFalse);
+    s.frame(8, 2180, 1180);
+    expect(s.admission.wouldAdmitPosition, isFalse);
+    s.frame(9, 2400, 1400);
+    s.frame(10, 2560, 1560);
+    expect(s.admission.wouldAdmitFullBody, isTrue);
+    s.frame(11, 2720, 1720, empty: true);
+    expect(s.admission.wouldAdmitPosition, isFalse);
+    expect(s.admission.wouldAdmitFullBody, isFalse);
+    expect(s.admission.position.candidateReason, GuidanceReason.noSubject);
+    s.frame(12, 2880, 1880);
+    expect(s.admission.wouldAdmitPosition, isFalse);
+    expect(s.admission.wouldAdmitFullBody, isFalse);
+    expect(s.value.position.frames, 1);
+    s.frame(13, 3100, 2100);
+    s.frame(14, 3260, 2260);
+    expect(s.admission.wouldAdmitPosition, isTrue);
+    expect(s.admission.wouldAdmitFullBody, isTrue);
+  });
+
   test('a 194 ms synthetic false candidate burst never opens either gate', () {
     final s = _Scenario()..frame(31, 1000, 0);
     expect(s.value.position.state, GuidanceState.pending);
@@ -193,33 +317,25 @@ void main() {
             File('test/fixtures/w05_b1_native_events.json').readAsStringSync())
         as List;
     var elapsed = Duration.zero;
-    final v =
-        VisionSessionController(elapsed: () => elapsed, trackGuidance: true);
+    final defaultController = VisionSessionController(elapsed: () => elapsed);
+    expect(defaultController.guidanceAdmission.position.reason,
+        GuidanceAdmissionReason.trackingInactive);
+    expect(defaultController.guidanceAdmission.positionEnabled, isFalse);
+    expect(defaultController.guidanceAdmission.fullBodyEnabled, isFalse);
+    defaultController.dispose();
+    final trace = VisionTimeline(elapsed: () => elapsed);
+    final v = VisionSessionController(elapsed: () => elapsed, timeline: trace);
     Map<String, Object?> event(int index, int seq, String session) => {
           ...Map<String, Object?>.from(events[index] as Map),
           'sessionId': session,
           'eventSeq': seq
         };
-    for (final boundary in [
-      'zoom',
-      'lensSwitch',
-      'orientationChange',
-      'aspectChange',
-      'background',
-      'sessionStopped'
-    ]) {
-      elapsed = Duration.zero;
-      v.beginBinding();
-      v.dispatch(event(0, 1, boundary));
-      v.dispatch(event(1, 2, boundary));
-      v.confirmSession(boundary);
-      for (var id = 1; id <= 3; id++) {
-        final native = 1000 + (id - 1) * 220;
-        elapsed = Duration(milliseconds: (id - 1) * 220);
-        v.dispatch({
-          ...event(11, id + 2, boundary),
+    Map<String, Object?> fullFrame(int id, int native, String session,
+            {int geometry = 1}) =>
+        {
+          ...event(11, id + 2, session),
           'frameId': id,
-          'geometryId': 1,
+          'geometryId': geometry,
           'frameReceivedAtMs': native,
           'completedAtMs': native + 35,
           'emittedAtMs': native + 40,
@@ -232,30 +348,106 @@ void main() {
                         'name': p.name,
                         'valid': true,
                         'x': p.position!.x,
-                        'y': p.position!.y
+                        'y': p.position!.y,
                       })
                   .toList(),
             }
           ],
-        });
+        };
+    for (final boundary in [
+      'zoom',
+      'geometryEvent',
+      'lensSwitch',
+      'orientationChange',
+      'aspectChange',
+      'background',
+      'sessionStopped',
+      'sessionChanged',
+      'expiry',
+    ]) {
+      elapsed = Duration.zero;
+      trace.reset();
+      v.beginBinding();
+      v.dispatch(event(0, 1, boundary));
+      v.dispatch(event(1, 2, boundary));
+      v.confirmSession(boundary);
+      for (var id = 1; id <= 3; id++) {
+        final native = 1000 + (id - 1) * 220;
+        elapsed = Duration(milliseconds: (id - 1) * 220);
+        v.dispatch(fullFrame(id, native, boundary));
       }
       expect(v.guidanceEligibility!.fullBody.state, GuidanceState.confirmed,
           reason: boundary);
+      final admitted = v.guidanceAdmission.toJson();
+      expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
+      expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
+      expect(v.guidanceAdmission.positionEnabled, isFalse);
+      expect(v.guidanceAdmission.fullBodyEnabled, isFalse);
+      expect(v.diagnostics()['guidanceAdmission'], admitted);
+      final rejectedEmpties = [
+        fullFrame(4, 1600, 'old-session'),
+        fullFrame(4, 1600, boundary, geometry: 0),
+        {...fullFrame(3, 1600, boundary), 'eventSeq': 6},
+        {...fullFrame(2, 1600, boundary), 'eventSeq': 6},
+        {...fullFrame(4, 1600, boundary), 'eventSeq': 4},
+      ];
+      for (final message in rejectedEmpties) {
+        v.dispatch({...message, 'subjects': []});
+        expect(v.result?.frameId, 3);
+        expect(v.guidanceAdmission.toJson(), admitted);
+      }
       final filter = VisionPoseStabilizer();
       final stableEvidence = v.guidanceEligibility!.toJson();
       filter.update(v.result, enabled: true);
       expect(v.guidanceEligibility!.toJson(), stableEvidence);
+      expect(v.guidanceAdmission.toJson(), admitted);
       filter.update(v.result, enabled: false);
       expect(v.guidanceEligibility!.toJson(), stableEvidence);
       if (boundary == 'zoom') {
         v.beginGeometryChange();
+      } else if (boundary == 'geometryEvent') {
+        v.dispatch({...event(1, 6, boundary), 'geometryId': 2});
+        v.dispatch(fullFrame(5, 1700, boundary));
       } else if (boundary == 'lensSwitch') {
         v.beginBinding(reason: boundary);
+      } else if (boundary == 'sessionChanged') {
+        v.confirmSession('new-session');
+      } else if (boundary == 'expiry') {
+        elapsed += const Duration(milliseconds: 410);
+        expect(v.result, isNotNull);
+        expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
+        expect(v.guidanceAdmission.fullBody.candidateReason,
+            GuidanceReason.expired);
+        await tester.pump(const Duration(milliseconds: 410));
+        expect(v.result, isNull);
       } else {
         v.stop(reason: boundary);
       }
       expect(v.guidanceEligibility!.position.state, GuidanceState.unavailable);
       expect(v.guidanceEligibility!.fullBody.frames, 0);
+      expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
+      expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+      final critical = (trace.export()['critical'] as Map)['events'] as List;
+      final transitions = critical
+          .where((e) => e['eventType'] == 'guidanceEligibility')
+          .toList();
+      expect(transitions.first['guidanceAdmission']['position']['wouldAdmit'],
+          isTrue,
+          reason: boundary);
+      expect(transitions.last['guidanceAdmission']['position']['wouldAdmit'],
+          isFalse,
+          reason: boundary);
+      final lateFrame = boundary == 'expiry' ? 3 : 6;
+      v.dispatch({...fullFrame(lateFrame, 1800, boundary), 'eventSeq': 9});
+      expect(v.result, isNull, reason: boundary);
+      expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
+      expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+      if (boundary == 'expiry') {
+        v.dispatch(fullFrame(4, 1860, boundary));
+        expect(v.guidanceEligibility!.position.frames, 1);
+        expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
+        expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+      }
     }
     v.dispose();
   });
