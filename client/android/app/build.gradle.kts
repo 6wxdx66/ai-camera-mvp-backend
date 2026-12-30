@@ -36,6 +36,11 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    buildFeatures {
+        // W06.0 Debug 诊断使用 BuildConfig.DEBUG；AGP 9 需要显式开启。
+        buildConfig = true
+    }
 }
 
 kotlin {

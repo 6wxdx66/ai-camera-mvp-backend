@@ -106,6 +106,7 @@ object VisionProtocol {
         subjects: List<Map<String, Any?>>? = null,
         inferenceMs: Double? = null,
         error: Map<String, Any?>? = null,
+        debug: Map<String, Any?>? = null,
     ): Map<String, Any?> = buildMap {
         put("type", "vision.result")
         put("version", VERSION)
@@ -121,6 +122,7 @@ object VisionProtocol {
         if (subjects != null) put("subjects", subjects)
         if (inferenceMs != null) put("inferenceMs", inferenceMs.coerceAtLeast(0.0))
         if (error != null) put("error", error)
+        if (debug != null) put("debug", debug)
     }
 }
 
@@ -181,6 +183,7 @@ class VisionEventPublisher(
         subjects: List<Map<String, Any?>>? = null,
         inferenceMs: Double? = null,
         error: Map<String, Any?>? = null,
+        debug: Map<String, Any?>? = null,
     ): Map<String, Any?> = VisionProtocol.result(
         sessionId = sessionId,
         eventSeq = next(),
@@ -194,5 +197,6 @@ class VisionEventPublisher(
         subjects = subjects,
         inferenceMs = inferenceMs,
         error = error,
+        debug = debug,
     )
 }

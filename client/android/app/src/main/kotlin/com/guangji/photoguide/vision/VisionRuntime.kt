@@ -12,6 +12,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.ZoomState
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
+import com.guangji.photoguide.BuildConfig
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.pose.Pose
 import com.google.mlkit.vision.pose.PoseDetection
@@ -431,7 +432,17 @@ class VisionRuntime(
                     return@addOnCompleteListener
                 }
                 val completedAt = maxOf(SystemClock.elapsedRealtime(), frame.receivedAtMs)
-                val (status, subjects) = poseResult(keypoints(completed.result, frame))
+                val rawPoints = rawKeypoints(completed.result)
+                val validPoints = VisionPointPolicy.validPoints(
+                    rawPoints, frame.imageWidth, frame.imageHeight,
+                )
+                val (status, subjects) = poseResult(validPoints)
+                // Debug diagnostics are additive; they never affect status/subjects or the scheduler.
+                val debug = runCatching {
+                    VisionPointPolicy.debugObjectIf(
+                        BuildConfig.DEBUG, rawPoints, frame.imageWidth, frame.imageHeight,
+                    )
+                }.getOrNull()
                 lastPublishedFrame = frame.frameId
                 onEvent(publisher.result(
                     geometryId = frame.geometry.geometryId,
@@ -441,6 +452,7 @@ class VisionRuntime(
                     status = status,
                     subjects = subjects,
                     inferenceMs = (completedAt - startedAt).toDouble(),
+                    debug = debug,
                 ) + ("performance" to mapOf(
                     "preprocessMs" to frame.preparedAtMs - frame.receivedAtMs,
                     "pendingWaitMs" to startedAt - frame.preparedAtMs,
@@ -537,27 +549,23 @@ class VisionRuntime(
         )
     }
 
-    private fun keypoints(
-        pose: Pose?,
-        frame: PendingFrame,
-    ): Map<String, Pair<Double, Double>> {
-        if (pose == null || pose.allPoseLandmarks.isEmpty()) return emptyMap()
-        val width = frame.imageWidth.toDouble()
-        val height = frame.imageHeight.toDouble()
-        val points = mutableMapOf<String, Pair<Double, Double>>()
-        for ((name, type) in KEYPOINT_TYPES) {
-            val landmark = pose.getPoseLandmark(type)
-            val position = landmark?.position
-            val valid = landmark != null && position != null &&
-                landmark.inFrameLikelihood >= 0.5f &&
-                position.x.isFinite() && position.y.isFinite()
-            if (valid) {
-                val x = position.x.toDouble() / width
-                val y = position.y.toDouble() / height
-                points[name] = x to y
+    private fun rawKeypoints(pose: Pose?): List<RawVisionPoint> {
+        if (pose == null || pose.allPoseLandmarks.isEmpty()) {
+            return KEYPOINT_TYPES.map { (name, _) ->
+                RawVisionPoint(name, present = false, null, null, null)
             }
         }
-        return points
+        return KEYPOINT_TYPES.map { (name, type) ->
+            val landmark = pose.getPoseLandmark(type)
+            val position = landmark?.position
+            RawVisionPoint(
+                name = name,
+                present = landmark != null,
+                positionX = position?.x?.toDouble(),
+                positionY = position?.y?.toDouble(),
+                inFrameLikelihood = landmark?.inFrameLikelihood?.toDouble(),
+            )
+        }
     }
 
     private fun uprightCropBitmap(image: ImageProxy): Bitmap {

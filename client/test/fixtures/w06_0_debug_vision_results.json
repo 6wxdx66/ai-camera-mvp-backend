@@ -1,0 +1,398 @@
+[
+  {
+    "type": "vision.result",
+    "version": 1,
+    "sessionId": "w06-debug-sample",
+    "eventSeq": 1,
+    "emittedAtMs": 1000,
+    "geometryId": 1,
+    "frameId": 1,
+    "frameReceivedAtMs": 960,
+    "completedAtMs": 990,
+    "status": "partial",
+    "subjects": [
+      {
+        "subjectId": "person-1",
+        "box": [
+          0.41,
+          0.22,
+          1.16,
+          0.92
+        ],
+        "boxSource": "poseDerived",
+        "qualityFlags": [
+          "truncatedByCrop"
+        ],
+        "keypoints": [
+          {
+            "name": "nose",
+            "valid": true,
+            "x": 0.45,
+            "y": 0.26
+          },
+          {
+            "name": "leftEye",
+            "valid": false
+          },
+          {
+            "name": "rightEye",
+            "valid": false
+          },
+          {
+            "name": "leftEar",
+            "valid": false
+          },
+          {
+            "name": "rightEar",
+            "valid": false
+          },
+          {
+            "name": "leftShoulder",
+            "valid": false
+          },
+          {
+            "name": "rightShoulder",
+            "valid": false
+          },
+          {
+            "name": "leftElbow",
+            "valid": false
+          },
+          {
+            "name": "rightElbow",
+            "valid": false
+          },
+          {
+            "name": "leftWrist",
+            "valid": false
+          },
+          {
+            "name": "rightWrist",
+            "valid": true,
+            "x": 1.12,
+            "y": 0.88
+          },
+          {
+            "name": "leftHip",
+            "valid": false
+          },
+          {
+            "name": "rightHip",
+            "valid": false
+          },
+          {
+            "name": "leftKnee",
+            "valid": false
+          },
+          {
+            "name": "rightKnee",
+            "valid": false
+          },
+          {
+            "name": "leftAnkle",
+            "valid": false
+          },
+          {
+            "name": "rightAnkle",
+            "valid": false
+          }
+        ]
+      }
+    ],
+    "inferenceMs": 30.0,
+    "debug": {
+      "points": [
+        {
+          "name": "nose",
+          "valid": true,
+          "x": 0.45,
+          "y": 0.26,
+          "inFrameLikelihood": 0.97,
+          "pointState": "valid"
+        },
+        {
+          "name": "leftEye",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "rightEye",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "leftEar",
+          "valid": false,
+          "x": 0.5,
+          "y": 0.25,
+          "inFrameLikelihood": 0.31,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightEar",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "leftShoulder",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "rightShoulder",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "leftElbow",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "rightElbow",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "leftWrist",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": 0.8,
+          "pointState": "invalidPosition"
+        },
+        {
+          "name": "rightWrist",
+          "valid": true,
+          "x": 1.12,
+          "y": 0.88,
+          "inFrameLikelihood": 0.62,
+          "pointState": "valid"
+        },
+        {
+          "name": "leftHip",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "rightHip",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "leftKnee",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "rightKnee",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "leftAnkle",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        },
+        {
+          "name": "rightAnkle",
+          "valid": false,
+          "x": null,
+          "y": null,
+          "inFrameLikelihood": null,
+          "pointState": "missing"
+        }
+      ]
+    }
+  },
+  {
+    "type": "vision.result",
+    "version": 1,
+    "sessionId": "w06-debug-sample",
+    "eventSeq": 2,
+    "emittedAtMs": 2000,
+    "geometryId": 1,
+    "frameId": 2,
+    "frameReceivedAtMs": 1960,
+    "completedAtMs": 1990,
+    "status": "ok",
+    "subjects": [],
+    "inferenceMs": 30.0,
+    "debug": {
+      "points": [
+        {
+          "name": "nose",
+          "valid": false,
+          "x": 0.1,
+          "y": 0.15,
+          "inFrameLikelihood": 0.1,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftEye",
+          "valid": false,
+          "x": 0.17,
+          "y": 0.23,
+          "inFrameLikelihood": 0.15,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightEye",
+          "valid": false,
+          "x": 0.24,
+          "y": 0.31,
+          "inFrameLikelihood": 0.2,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftEar",
+          "valid": false,
+          "x": 0.31,
+          "y": 0.39,
+          "inFrameLikelihood": 0.25,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightEar",
+          "valid": false,
+          "x": 0.38,
+          "y": 0.47,
+          "inFrameLikelihood": 0.3,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftShoulder",
+          "valid": false,
+          "x": 0.45,
+          "y": 0.55,
+          "inFrameLikelihood": 0.35,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightShoulder",
+          "valid": false,
+          "x": 0.52,
+          "y": 0.63,
+          "inFrameLikelihood": 0.4,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftElbow",
+          "valid": false,
+          "x": 0.59,
+          "y": 0.15,
+          "inFrameLikelihood": 0.1,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightElbow",
+          "valid": false,
+          "x": 0.1,
+          "y": 0.23,
+          "inFrameLikelihood": 0.15,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftWrist",
+          "valid": false,
+          "x": 0.17,
+          "y": 0.31,
+          "inFrameLikelihood": 0.2,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightWrist",
+          "valid": false,
+          "x": 0.24,
+          "y": 0.39,
+          "inFrameLikelihood": 0.25,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftHip",
+          "valid": false,
+          "x": 0.31,
+          "y": 0.47,
+          "inFrameLikelihood": 0.3,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightHip",
+          "valid": false,
+          "x": 0.38,
+          "y": 0.55,
+          "inFrameLikelihood": 0.35,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftKnee",
+          "valid": false,
+          "x": 0.45,
+          "y": 0.63,
+          "inFrameLikelihood": 0.4,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightKnee",
+          "valid": false,
+          "x": 0.52,
+          "y": 0.15,
+          "inFrameLikelihood": 0.1,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "leftAnkle",
+          "valid": false,
+          "x": 0.59,
+          "y": 0.23,
+          "inFrameLikelihood": 0.15,
+          "pointState": "belowThreshold"
+        },
+        {
+          "name": "rightAnkle",
+          "valid": false,
+          "x": 0.1,
+          "y": 0.31,
+          "inFrameLikelihood": 0.2,
+          "pointState": "belowThreshold"
+        }
+      ]
+    }
+  }
+]
