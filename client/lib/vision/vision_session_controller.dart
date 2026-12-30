@@ -318,7 +318,7 @@ class VisionSessionController extends ChangeNotifier {
 
   /// Returns false only for legacy events so they can follow existing routing.
   bool dispatch(Object? message) {
-    switch (parseVisionEvent(message)) {
+    switch (parseVisionEvent(message, includeDebugPoints: timeline != null)) {
       case VisionIgnored(reason: VisionIgnoreReason.nonVisionEvent):
         return false;
       case VisionIgnored():

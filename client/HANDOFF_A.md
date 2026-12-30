@@ -854,3 +854,9 @@ B 可先核对 [W06.0 开发报告与证据契约](W06_0_GUIDANCE_ADMISSION.md) 
 B 可核对原生时间、转正 crop 和真实 `inFrameLikelihood` 的同帧关联。C3 原始异常点仍待真机采集，P1 继续阻塞正式人体引导。本阶段只交付 A 侧 Debug 采集，停止于第二阶段 A。
 
 电脑验证视觉专项 110/110、静态分析无问题、全量最终复跑 222/222。此前串行复验再现一次既有滤镜导出模拟 `disk full` 的间歇失败。真机保存与性能待验。
+
+## W06.0 第二阶段 C · B 原生诊断集成与独立包
+
+从共同基线 `35c63a3c06eefc2e1815a0142072e4de1af60e4c` 本地快进到 B 完整回执 `7fb37356b3c5e55db56437912e314fd143401466`，B 代码提交 `c25f2689aecab30f8f1286117d9066cfc96a99cb` 保留。Flutter 在 Debug 时间线中解析独立原生点，连续贡献帧及空主体撤销帧可同时保留原始坐标、点状态和真实 likelihood。原生／业务诊断解析隔离，正式引导固定关闭，C3 P1 待真机采集。A 本阶段未修改 Kotlin。
+
+静态分析无问题，视觉协议专项 113/113，Flutter 全量降低并发后 225/225，Android Gradle Debug JVM 81/81。独立交付包 [w060-c-debug.apk](calibration/builds/w060-c-debug.apk) 通过 v2 签名、C1 同证书、资源和权限核验。阶段包 SHA-256 为 `B28A8D92A6A7C5342AEAE87644E6FD75D648A452E01CA2FCE56ADCDE358CBA50`。真机安装、运行及文件保存待测，交付由规划端审阅后安排。详见 [集成报告](W06_0C_NATIVE_EVIDENCE_INTEGRATION.md) 和 [B 真机清单草案](W06_0C_B_DEVICE_CHECK.md)。

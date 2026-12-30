@@ -21,6 +21,63 @@ enum VisionBoxSource { detector, poseDerived }
 
 enum VisionOcclusion { partial, none }
 
+enum VisionDebugPointState { valid, belowThreshold, missing, invalidPosition }
+
+enum VisionDebugIssue {
+  malformedPayload,
+  tooManyPoints,
+  unknownName,
+  duplicateName,
+  missingPoints,
+  invalidPoint,
+  invalidCoordinates,
+  invalidLikelihood,
+  missingFields,
+}
+
+/// Raw diagnostics from the native Debug publisher. Business points remain
+/// the only input to pose validity, guidance and overlays.
+final class VisionDebugPoints {
+  VisionDebugPoints(
+      Iterable<VisionDebugPoint> points, Iterable<VisionDebugIssue> issues)
+      : points = List.unmodifiable(points),
+        issues = Set.unmodifiable(issues);
+
+  static const names = {
+    'nose',
+    'leftEye',
+    'rightEye',
+    'leftEar',
+    'rightEar',
+    'leftShoulder',
+    'rightShoulder',
+    'leftElbow',
+    'rightElbow',
+    'leftWrist',
+    'rightWrist',
+    'leftHip',
+    'rightHip',
+    'leftKnee',
+    'rightKnee',
+    'leftAnkle',
+    'rightAnkle',
+  };
+
+  final List<VisionDebugPoint> points;
+  final Set<VisionDebugIssue> issues;
+}
+
+final class VisionDebugPoint {
+  const VisionDebugPoint(this.name, this.valid, this.pointState,
+      {this.position, this.inFrameLikelihood});
+
+  final String name;
+  final bool valid;
+  final VisionDebugPointState pointState;
+  final VisionPoint? position;
+  final double? inFrameLikelihood;
+}
+
 final class VisionEventHeader {
   const VisionEventHeader({
     required this.version,
@@ -141,6 +198,7 @@ final class VisionResultEvent extends VisionEvent {
     this.inferenceMs,
     this.performance = const {},
     this.error,
+    this.debugPoints,
   }) : subjects = subjects == null ? null : List.unmodifiable(subjects);
 
   @override
@@ -154,6 +212,7 @@ final class VisionResultEvent extends VisionEvent {
   final double? inferenceMs;
   final Map<String, int> performance;
   final VisionError? error;
+  final VisionDebugPoints? debugPoints;
 }
 
 final class VisionSubject {

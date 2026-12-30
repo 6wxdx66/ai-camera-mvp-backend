@@ -238,6 +238,11 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                         };
                         final trace = v.timeline;
                         final evidence = trace?.guidanceEvidence.export();
+                        final debug = v.result?.debugPoints;
+                        final nativePoints = debug == null
+                            ? '未收到'
+                            : '${debug.points.length}/${VisionDebugPoints.names.length}'
+                                '${debug.issues.isEmpty ? '' : ' 异常'}';
                         final eligibility = v.guidanceEligibility;
                         final admission = v.guidanceAdmission;
                         final values = [
@@ -250,7 +255,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                             '资格重置 ${eligibility.lastReset.name}',
                             '假设准入 · 位置 ${admission.position.reason.name} · 全身 ${admission.fullBody.reason.name} · 正式关闭',
                             if (evidence != null)
-                              '证据保留 ${evidence['retained']} · 覆盖 ${evidence['overwritten']}',
+                              '证据 ${evidence['retained']} · 覆盖 ${evidence['overwritten']} · 原生点 $nativePoints',
                           ],
                           '模型 $model · 首次推理 ${v.firstInferenceSucceeded ? '成功' : '等待'}',
                           '$status${v.lastStatus == VisionResultStatus.skipped && v.result != null ? ' · 最新帧跳过' : ''}',

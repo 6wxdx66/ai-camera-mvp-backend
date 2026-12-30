@@ -35,7 +35,8 @@ final class VisionMalformed extends VisionParseResult {
 }
 
 /// Stateless parser for the v1 vision wire format.
-VisionParseResult parseVisionEvent(Object? message) {
+VisionParseResult parseVisionEvent(Object? message,
+    {bool includeDebugPoints = true}) {
   if (message is! Map<Object?, Object?>) {
     return const VisionIgnored(VisionIgnoreReason.nonVisionEvent);
   }
@@ -65,7 +66,7 @@ VisionParseResult parseVisionEvent(Object? message) {
     return VisionParsed(switch (kind) {
       VisionEventType.state => _state(root, header),
       VisionEventType.geometry => _geometry(root, header),
-      VisionEventType.result => _result(root, header),
+      VisionEventType.result => _result(root, header, includeDebugPoints),
     });
   } on _InvalidField catch (error) {
     return VisionMalformed(error.path, error.issue);
@@ -147,7 +148,8 @@ VisionGeometryEvent _geometry(_Field root, VisionEventHeader header) {
   );
 }
 
-VisionResultEvent _result(_Field root, VisionEventHeader header) {
+VisionResultEvent _result(
+    _Field root, VisionEventHeader header, bool includeDebugPoints) {
   final status = root['status'].enumeration(VisionResultStatus.values);
   final hasResult =
       status == VisionResultStatus.ok || status == VisionResultStatus.partial;
@@ -210,7 +212,87 @@ VisionResultEvent _result(_Field root, VisionEventHeader header) {
         ? _error(error)
         : error.optional(_error),
     performance: Map.unmodifiable(performance),
+    debugPoints: hasResult && includeDebugPoints
+        ? _debugPoints(root['debug'].value)
+        : null,
   );
+}
+
+VisionDebugPoints? _debugPoints(Object? raw) {
+  if (raw == null) return null;
+  if (raw is! Map || raw['points'] is! List) {
+    return VisionDebugPoints(
+        const [], const [VisionDebugIssue.malformedPayload]);
+  }
+  final items = raw['points'] as List;
+  if (items.length > VisionDebugPoints.names.length) {
+    return VisionDebugPoints(const [], const [VisionDebugIssue.tooManyPoints]);
+  }
+  final points = <String, VisionDebugPoint>{};
+  final seen = <String>{};
+  final issues = <VisionDebugIssue>{};
+  for (final item in items) {
+    if (item is! Map) {
+      issues.add(VisionDebugIssue.invalidPoint);
+      continue;
+    }
+    final name = item['name'];
+    if (name is! String || !VisionDebugPoints.names.contains(name)) {
+      issues.add(VisionDebugIssue.unknownName);
+      continue;
+    }
+    if (!seen.add(name)) {
+      // Neither copy can be trusted as the actual anatomical point.
+      points.remove(name);
+      issues.add(VisionDebugIssue.duplicateName);
+      continue;
+    }
+    final valid = item['valid'];
+    final state = VisionDebugPointState.values
+        .where((state) => state.name == item['pointState'])
+        .firstOrNull;
+    if (valid is! bool ||
+        state == null ||
+        valid != (state == VisionDebugPointState.valid)) {
+      issues.add(VisionDebugIssue.invalidPoint);
+      continue;
+    }
+    if (!item.containsKey('x') ||
+        !item.containsKey('y') ||
+        !item.containsKey('inFrameLikelihood')) {
+      issues.add(VisionDebugIssue.missingFields);
+    }
+    final x = _finiteDebugNumber(item['x']);
+    final y = _finiteDebugNumber(item['y']);
+    final hasPosition = state == VisionDebugPointState.valid ||
+        state == VisionDebugPointState.belowThreshold;
+    VisionPoint? position;
+    if (hasPosition && x != null && y != null) {
+      position = VisionPoint(x, y);
+    } else if (hasPosition || item['x'] != null || item['y'] != null) {
+      issues.add(VisionDebugIssue.invalidCoordinates);
+    }
+    final probability = _finiteDebugNumber(item['inFrameLikelihood']);
+    final keepProbability = probability != null &&
+        probability >= 0 &&
+        probability <= 1 &&
+        state != VisionDebugPointState.missing;
+    if (item['inFrameLikelihood'] != null && !keepProbability) {
+      issues.add(VisionDebugIssue.invalidLikelihood);
+    }
+    points[name] = VisionDebugPoint(name, valid, state,
+        position: position,
+        inFrameLikelihood: keepProbability ? probability : null);
+  }
+  if (points.length != VisionDebugPoints.names.length) {
+    issues.add(VisionDebugIssue.missingPoints);
+  }
+  return VisionDebugPoints(points.values, issues);
+}
+
+double? _finiteDebugNumber(Object? value) {
+  final number = value is num ? value.toDouble() : null;
+  return number != null && number.isFinite ? number : null;
 }
 
 VisionSubject _subject(_Field field) {

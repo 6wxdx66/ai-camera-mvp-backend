@@ -353,8 +353,15 @@ void main() {
     await tester.pump();
     sendCameraEvent(tester, visionEvent(1, 'live', 2));
     await tester.pump();
-    sendCameraEvent(tester,
-        visionEvent(4, 'live', 3)..['imagePath'] = '/private/secret.jpg');
+    final debugFixture = (jsonDecode(
+            File('test/fixtures/w06_0_debug_vision_results.json')
+                .readAsStringSync()) as List)
+        .first['debug'];
+    sendCameraEvent(
+        tester,
+        visionEvent(4, 'live', 3)
+          ..['imagePath'] = '/private/secret.jpg'
+          ..['debug'] = debugFixture);
     await tester.pump();
     startGate!.complete({'sessionId': 'live', 'previewFirstFrame': true});
     for (var i = 0; i < 12; i++) {
@@ -383,6 +390,7 @@ void main() {
     expect(json['timeline']['round'], 1);
     expect(json['currentResult']['subjects'].first['boxSource'], 'poseDerived');
     expect(copied, isNot(contains('secret.jpg')));
+    expect(copied, isNot(contains('inFrameLikelihood')));
     await tester.scrollUntilVisible(find.text('稳定显示'), 40);
     await tester.tap(find.text('稳定显示'));
     await tester.pump();
@@ -419,6 +427,7 @@ void main() {
     final summaryJson = jsonDecode(copied!) as Map;
     expect(summaryJson['timeline']['summaryOnly'], true);
     expect(summaryJson['timeline'], isNot(contains('events')));
+    expect(copied, isNot(contains('inFrameLikelihood')));
     expect(
         summaryJson['guidanceEvidence'], fullBeforeSummary['guidanceEvidence']);
     expect(summaryJson['poseValidity'], fullBeforeSummary['poseValidity']);

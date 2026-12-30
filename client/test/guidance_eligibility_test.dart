@@ -512,6 +512,10 @@ void main() {
     defaultController.dispose();
     final trace = VisionTimeline(elapsed: () => elapsed);
     final v = VisionSessionController(elapsed: () => elapsed, timeline: trace);
+    final debugFixture = (jsonDecode(
+            File('test/fixtures/w06_0_debug_vision_results.json')
+                .readAsStringSync()) as List)
+        .first['debug'];
     Map<String, Object?> event(int index, int seq, String session) => {
           ...Map<String, Object?>.from(events[index] as Map),
           'sessionId': session,
@@ -527,6 +531,7 @@ void main() {
           'completedAtMs': native + 35,
           'emittedAtMs': native + 40,
           'status': 'ok',
+          'debug': debugFixture,
           'subjects': [
             {
               'subjectId': 'person',
@@ -626,6 +631,8 @@ void main() {
       final lastGroup = (evidence['records'] as List).last;
       final withdrawal = (lastGroup['related'] as List).last;
       expect(withdrawal['frameId'], isNull, reason: boundary);
+      expect(withdrawal['frames'], isEmpty, reason: boundary);
+      expect(lastGroup['frames'].first['pointSource'], 'nativeDebug');
       expect(withdrawal['source'], boundary == 'expiry' ? 'timer' : 'boundary');
       final critical = (trace.export()['critical'] as Map)['events'] as List;
       final transitions = critical

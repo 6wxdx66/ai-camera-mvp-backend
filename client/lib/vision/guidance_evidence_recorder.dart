@@ -251,6 +251,7 @@ class _Sample {
   _Sample(VisionResultEvent frame, VisionGeometryEvent? geometry, this.validity,
       this.tMs, this.nativeOffsetMs)
       : frameId = frame.frameId,
+        debugPoints = frame.debugPoints,
         keypoints = frame.subjects?.length == 1
             ? frame.subjects!.single.keypoints
             : null,
@@ -260,6 +261,7 @@ class _Sample {
         lens = geometry?.lens,
         aspectRatio = geometry?.aspectRatio;
   final int frameId;
+  final VisionDebugPoints? debugPoints;
   final List<VisionKeypoint>? keypoints;
   final VisionRect<int>? crop;
   final int? rotation;
@@ -272,6 +274,9 @@ class _Sample {
   Map<String, Object?> toJson() {
     final crop = this.crop;
     final swap = rotation == 90 || rotation == 270;
+    final debug = debugPoints;
+    final points = debug?.points;
+    final hasNativePoints = points != null && points.isNotEmpty;
     return {
       'frameId': frameId,
       'tMs': tMs,
@@ -286,15 +291,36 @@ class _Sample {
       'aspectRatio': aspectRatio?.name,
       'poseValidity': validity.toJson(),
       'nativeValidCount': keypoints?.where((point) => point.valid).length,
-      'keypoints': keypoints
-          ?.map((point) => {
-                'name': point.name,
-                'valid': point.valid,
-                'x': point.position?.x,
-                'y': point.position?.y,
-              })
-          .toList(),
-      if (keypoints == null) 'missingReason': 'noSingleSubject',
+      'pointSource': hasNativePoints
+          ? 'nativeDebug'
+          : keypoints != null
+              ? 'businessKeypoints'
+              : 'unavailable',
+      if (debug != null) ...{
+        'nativeDebugPointCount': debug.points.length,
+        'nativeDebugIssues': debug.issues.map((issue) => issue.name).toList(),
+      },
+      'keypoints': hasNativePoints
+          ? points
+              .map((point) => {
+                    'name': point.name,
+                    'valid': point.valid,
+                    'x': point.position?.x,
+                    'y': point.position?.y,
+                    'inFrameLikelihood': point.inFrameLikelihood,
+                    'pointState': point.pointState.name,
+                  })
+              .toList()
+          : keypoints
+              ?.map((point) => {
+                    'name': point.name,
+                    'valid': point.valid,
+                    'x': point.position?.x,
+                    'y': point.position?.y,
+                  })
+              .toList(),
+      if (!hasNativePoints && keypoints == null)
+        'missingReason': 'noSingleSubject',
     };
   }
 }
