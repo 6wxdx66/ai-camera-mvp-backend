@@ -221,7 +221,7 @@ class VisionSessionController extends ChangeNotifier {
 
   void beginBinding({String reason = 'previewBinding'}) {
     timeline?.boundary(reason);
-    _reset(VisionState.uninitialized);
+    _reset(VisionState.uninitialized, evidenceReason: reason);
     _binding = true;
     notifyListeners();
   }
@@ -249,6 +249,7 @@ class VisionSessionController extends ChangeNotifier {
   void stop({String reason = 'sessionStopped'}) {
     timeline?.boundary(reason);
     _reset(VisionState.stopped,
+        evidenceReason: reason,
         guidanceReason: switch (reason) {
           'orientationChange' ||
           'aspectChange' =>
@@ -260,8 +261,10 @@ class VisionSessionController extends ChangeNotifier {
   }
 
   void _reset(VisionState state,
-      {GuidanceReason guidanceReason = GuidanceReason.sessionChanged}) {
-    _clearResult(guidanceReason: guidanceReason);
+      {GuidanceReason guidanceReason = GuidanceReason.sessionChanged,
+      String evidenceReason = 'sessionChanged'}) {
+    _clearResult(
+        guidanceReason: guidanceReason, evidenceReason: evidenceReason);
     _pending.clear();
     _samples.clear();
     _nativeAges.clear();
@@ -285,7 +288,9 @@ class VisionSessionController extends ChangeNotifier {
     if (!_changingGeometry) _previousGeometry = _geometry;
     _changingGeometry = true;
     _geometry = null;
-    _clearResult(guidanceReason: GuidanceReason.geometryChanged);
+    _clearResult(
+        guidanceReason: GuidanceReason.geometryChanged,
+        evidenceReason: 'zoomChanging');
     notifyListeners();
   }
 
@@ -431,7 +436,10 @@ class VisionSessionController extends ChangeNotifier {
     if (status == VisionResultStatus.inferenceFailed) {
       _lastResultFrame = event.frameId;
       _diagnose('result', 'inferenceFailed', event: event);
-      _clearResult(phase: VisionResultPhase.failed, reason: 'inferenceFailed');
+      _clearResult(
+          phase: VisionResultPhase.failed,
+          reason: 'inferenceFailed',
+          evidenceFrame: event);
       _lastStatus = status;
       _errorCode = event.error!.code;
       _count(_VisionCount.inferenceFailed);
@@ -509,6 +517,9 @@ class VisionSessionController extends ChangeNotifier {
             deadline: deadline);
       }
       recordGuidanceEligibility();
+      _observeGuidanceEvidence(now,
+          frame: now < deadline ? event : null,
+          source: now < deadline ? 'newFrame' : 'expiredFrame');
     }
     _lastStatus = status;
     _phase = status == VisionResultStatus.partial
@@ -531,6 +542,8 @@ class VisionSessionController extends ChangeNotifier {
       {VisionResultPhase phase = VisionResultPhase.waiting,
       String? reason,
       GuidanceReason? guidanceReason,
+      VisionResultEvent? evidenceFrame,
+      String? evidenceReason,
       bool replacingResult = false}) {
     final clearedFrame = _result;
     if (!replacingResult) {
@@ -561,9 +574,44 @@ class VisionSessionController extends ChangeNotifier {
     if (!replacingResult && clearedFrame != null) {
       _recordGuidanceEligibility(clearedFrame);
     }
+    if (!replacingResult) {
+      _observeGuidanceEvidence(_elapsed(),
+          frame: evidenceFrame,
+          clearedGeometryId: clearedFrame?.geometryId,
+          source: reason == 'timer'
+              ? 'timer'
+              : evidenceFrame != null
+                  ? 'newFrame'
+                  : reason == 'expiredEmptyResult'
+                      ? 'expiredFrame'
+                      : 'boundary',
+          reason: evidenceReason ?? reason ?? guidanceReason?.name);
+    }
   }
 
-  Map<String, Object?> diagnostics() => {
+  void _observeGuidanceEvidence(Duration now,
+      {VisionResultEvent? frame,
+      int? clearedGeometryId,
+      String source = 'newFrame',
+      String? reason}) {
+    final trace = timeline;
+    if (trace == null) return;
+    final eligibility = _guidance!.snapshot(now);
+    trace.guidanceEvidence.observe(
+        round: trace.round,
+        sessionAlias: trace.sessionAlias,
+        tMs: trace.nowMs,
+        eligibility: eligibility,
+        admission: _admissionAt(eligibility, now),
+        validity: _poseValidityAt(now),
+        geometry: _geometry,
+        frame: frame,
+        clearedGeometryId: clearedGeometryId,
+        source: source,
+        reason: reason);
+  }
+
+  Map<String, Object?> diagnostics({bool includeGuidanceEvidence = false}) => {
         'diagnosticVersion': 1,
         'buildStage': const String.fromEnvironment('VISION_BUILD_STAGE',
             defaultValue: 'W05.5-C1'),
@@ -572,6 +620,9 @@ class VisionSessionController extends ChangeNotifier {
         if (guidanceEligibility case final eligibility?)
           'guidanceEligibility': eligibility.toJson(),
         if (timeline != null) 'guidanceAdmission': guidanceAdmission.toJson(),
+        if (timeline != null)
+          'guidanceEvidence': timeline!.guidanceEvidence
+              .export(includeRecords: includeGuidanceEvidence),
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
@@ -610,6 +661,7 @@ class VisionSessionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    timeline?.guidanceEvidence.resetRound();
     _guidance?.invalidate(GuidanceReason.modelUnavailable);
     _expiry?.cancel();
     super.dispose();

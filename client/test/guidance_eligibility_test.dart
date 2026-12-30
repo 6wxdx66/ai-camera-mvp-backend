@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/vision/guidance_admission.dart';
 import 'package:photo_app/vision/guidance_eligibility.dart';
+import 'package:photo_app/vision/guidance_evidence_recorder.dart';
 import 'package:photo_app/vision/pose_validity.dart';
 import 'package:photo_app/vision/vision_event.dart';
 import 'package:photo_app/vision/vision_pose_stabilizer.dart';
@@ -77,6 +78,7 @@ class _Scenario {
       int? fromGeometry,
       int? validUntil,
       int? observedAt,
+      bool includeInvalidPoint = false,
       Map<String, (double, double)> layout = _body,
       VisionResultStatus status = VisionResultStatus.ok}) {
     now = observedAt ?? at;
@@ -89,10 +91,11 @@ class _Scenario {
         subjects: empty
             ? []
             : [
-                VisionSubject(
-                    subjectId: 'person-1',
-                    keypoints:
-                        _points(half: half, shift: shift, layout: layout))
+                VisionSubject(subjectId: 'person-1', keypoints: [
+                  ..._points(half: half, shift: shift, layout: layout),
+                  if (includeInvalidPoint)
+                    const VisionKeypoint(name: 'rightEar', valid: false),
+                ])
               ]);
     latestFrame = event;
     latestValidity = const PoseValidityEvaluator().evaluate(
@@ -112,6 +115,185 @@ class _Scenario {
 }
 
 void main() {
+  test('evidence follows actual contributors and links independent losses', () {
+    final s = _Scenario();
+    final recorder = GuidanceEvidenceRecorder();
+    void capture({int round = 1}) => recorder.observe(
+          round: round,
+          sessionAlias: 1,
+          tMs: s.now,
+          eligibility: s.value,
+          admission: s.admission,
+          validity: s.latestValidity,
+          frame: s.latestFrame,
+          geometry: _geometry(s.session, s.geometry),
+        );
+    List records() => recorder.export(includeRecords: true)['records'] as List;
+    void sample(int id, int time, {bool half = false, bool empty = false}) {
+      s.frame(id, 1000 + time, time, half: half, empty: empty);
+      capture();
+    }
+
+    sample(10, 0, half: true);
+    sample(13, 230, half: true);
+    expect(
+        records().single['changes'].single['contributionFrameIds'], [10, 13]);
+    sample(17, 390);
+    sample(22, 550);
+    sample(29, 710);
+    expect(
+        records().last['changes'].single['contributionFrameIds'], [17, 22, 29]);
+    expect(records().last['changes'].single['capability'], 'fullBody');
+    sample(30, 870);
+    expect(records().length, 2);
+    sample(36, 1030, half: true);
+    final loss = records().last['related'].single;
+    expect(loss['frameId'], 36);
+    expect(loss['changes'].single['types'],
+        ['candidateRevoked', 'admissionRevoked']);
+    expect(loss['changes'].single['confirmationId'], records().last['id']);
+    expect(loss['changes'].single['durationMs'], 320);
+    expect(s.admission.wouldAdmitPosition, isTrue);
+    final frozen = recorder.export(includeRecords: true);
+    recorder.resetRound();
+    s.frame(37, 2190, 1190, half: true);
+    capture(round: 2);
+    expect(records(), isEmpty);
+    s.frame(38, 2350, 1350, empty: true);
+    capture(round: 2);
+    expect(records().single['changes'].single['missingReason'],
+        'confirmationOutsideRound');
+    expect(records().single['frames'].single['nativeReceiveOffsetMs'], 160);
+    expect((frozen['records'] as List).length, 2);
+    expect(recorder.export().containsKey('records'), isFalse);
+  });
+
+  test(
+      'merged evidence remains bounded and exports missing RAW fields faithfully',
+      () {
+    final s = _Scenario();
+    final trace = VisionTimeline();
+    final recorder = trace.guidanceEvidence;
+    final layout = {
+      ..._body,
+      'leftEye': (.48, .19),
+      'rightEye': (.52, .19),
+      'leftElbow': (.34, .42),
+      'rightElbow': (.66, .42),
+      'leftWrist': (.33, .52),
+      'rightWrist': (.67, .52),
+      'leftEar': (.46, .22),
+    };
+    for (var i = 0; i < 14; i++) {
+      for (var j = 0; j < 4; j++) {
+        final t = 640 * i + 160 * j;
+        s.frame(i * 20 + j * 3, 1000 + t, t,
+            empty: j == 3, layout: layout, includeInvalidPoint: true);
+        recorder.observe(
+          round: 1,
+          sessionAlias: 1,
+          tMs: t,
+          eligibility: s.value,
+          admission: s.admission,
+          validity: s.latestValidity,
+          frame: s.latestFrame,
+          geometry: _geometry(s.session, s.geometry),
+        );
+      }
+    }
+    final data = recorder.export(includeRecords: true);
+    expect(data['retained'], 12);
+    expect(data['overwritten'], 2);
+    expect(data['triggerCount'], 28);
+    final record = (data['records'] as List).last;
+    expect(record['changes'].length, 2);
+    expect(record['changes'].first['types'], ['reconfirmed']);
+    expect(record['changes'].last['contributionFrameIds'], [260, 263, 266]);
+    final point = record['frames'].first['keypoints'].first;
+    expect(point.containsKey('inFrameLikelihood'), isFalse);
+    final invalid = record['frames'].first['keypoints'].last;
+    expect(invalid, {'name': 'rightEar', 'valid': false, 'x': null, 'y': null});
+    for (var i = 0; i < 240; i++) {
+      trace.note(i < 192 ? 'geometry' : 'result', 'synthetic',
+          result: s.latestFrame, geometry: _geometry(s.session, s.geometry));
+    }
+    final evidenceBytes = utf8.encode(jsonEncode(data)).length;
+    final documentBytes = utf8
+        .encode(jsonEncode({
+          'guidanceEvidence': data,
+          'timeline': trace.export(),
+        }))
+        .length;
+    expect(evidenceBytes, lessThan(128 * 1024));
+    stdout.writeln('Synthetic export: $evidenceBytes evidence bytes, '
+        '$documentBytes bytes with both full timeline rings');
+  });
+
+  test('a pending chain spanning a round exports only in-round points', () {
+    final s = _Scenario();
+    final recorder = GuidanceEvidenceRecorder();
+    void capture(int round, int tMs) => recorder.observe(
+        round: round,
+        sessionAlias: 1,
+        tMs: tMs,
+        eligibility: s.value,
+        admission: s.admission,
+        validity: s.latestValidity,
+        frame: s.latestFrame);
+    s.frame(12, 1000, 0);
+    capture(1, 0);
+    recorder.resetRound();
+    s.frame(17, 1160, 160);
+    capture(2, 0);
+    s.frame(22, 1320, 320);
+    capture(2, 160);
+    final record =
+        (recorder.export(includeRecords: true)['records'] as List).single;
+    final full = record['changes'].last;
+    expect(full['contributionCount'], 3);
+    expect(full['contributionFrameIds'], [17, 22]);
+    expect(full['contributionsOmitted'], 1);
+    expect(full['missingReason'], 'contributionsBeforeRoundOrUnavailable');
+  });
+
+  test('a reset drops earlier contributors and a blocked confirmation is kept',
+      () {
+    final s = _Scenario();
+    final recorder = GuidanceEvidenceRecorder();
+    for (final (id, t, shift) in [
+      (1, 0, 0.0),
+      (4, 160, .32),
+      (7, 320, .32),
+      (11, 480, .32),
+      (15, 910, .32),
+      (17, 1070, .32),
+      (19, 1230, .32),
+    ]) {
+      s.frame(id, 1000 + t, t, shift: shift);
+      recorder.observe(
+        round: 1,
+        sessionAlias: 1,
+        tMs: t,
+        eligibility: s.value,
+        admission: id == 19
+            ? GuidanceAdmission.evaluate(
+                eligibility: s.value,
+                currentFrame: null,
+                evidence: s.latestValidity)
+            : s.admission,
+        validity: s.latestValidity,
+        frame: s.latestFrame,
+        geometry: _geometry(s.session, s.geometry),
+      );
+    }
+    final records = recorder.export(includeRecords: true)['records'] as List;
+    expect(records.first['changes'].last['contributionFrameIds'], [4, 7, 11]);
+    expect(records.last['changes'].last['contributionFrameIds'], [15, 17, 19]);
+    expect(records.last['changes'].first['types'],
+        ['reconfirmed', 'candidateDenied']);
+    expect(records.last['admission']['formalEnabled'], isFalse);
+  });
+
   test('confirmed alone cannot authorize even hypothetical guidance', () {
     final confirmed = _Scenario()
       ..frame(1, 1000, 0)
@@ -322,6 +504,11 @@ void main() {
         GuidanceAdmissionReason.trackingInactive);
     expect(defaultController.guidanceAdmission.positionEnabled, isFalse);
     expect(defaultController.guidanceAdmission.fullBodyEnabled, isFalse);
+    expect(
+        defaultController
+            .diagnostics(includeGuidanceEvidence: true)
+            .containsKey('guidanceEvidence'),
+        isFalse);
     defaultController.dispose();
     final trace = VisionTimeline(elapsed: () => elapsed);
     final v = VisionSessionController(elapsed: () => elapsed, timeline: trace);
@@ -379,6 +566,9 @@ void main() {
       expect(v.guidanceEligibility!.fullBody.state, GuidanceState.confirmed,
           reason: boundary);
       final admitted = v.guidanceAdmission.toJson();
+      final collected = jsonEncode(
+          v.diagnostics(includeGuidanceEvidence: true)['guidanceEvidence']);
+      expect(v.diagnostics()['guidanceEvidence'], isNot(contains('records')));
       expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
       expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
       expect(v.guidanceAdmission.positionEnabled, isFalse);
@@ -395,6 +585,10 @@ void main() {
         v.dispatch({...message, 'subjects': []});
         expect(v.result?.frameId, 3);
         expect(v.guidanceAdmission.toJson(), admitted);
+        expect(
+            jsonEncode(v.diagnostics(
+                includeGuidanceEvidence: true)['guidanceEvidence']),
+            collected);
       }
       final filter = VisionPoseStabilizer();
       final stableEvidence = v.guidanceEligibility!.toJson();
@@ -427,6 +621,12 @@ void main() {
       expect(v.guidanceEligibility!.fullBody.frames, 0);
       expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
       expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+      final evidence = v.diagnostics(
+          includeGuidanceEvidence: true)['guidanceEvidence'] as Map;
+      final lastGroup = (evidence['records'] as List).last;
+      final withdrawal = (lastGroup['related'] as List).last;
+      expect(withdrawal['frameId'], isNull, reason: boundary);
+      expect(withdrawal['source'], boundary == 'expiry' ? 'timer' : 'boundary');
       final critical = (trace.export()['critical'] as Map)['events'] as List;
       final transitions = critical
           .where((e) => e['eventType'] == 'guidanceEligibility')
@@ -447,6 +647,15 @@ void main() {
         expect(v.guidanceEligibility!.position.frames, 1);
         expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
         expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+        final savedEvidence = jsonEncode(
+            v.diagnostics(includeGuidanceEvidence: true)['guidanceEvidence']);
+        v.dispatch({...fullFrame(5, 2020, boundary), 'emittedAtMs': 2470});
+        expect(v.result?.frameId, 4);
+        expect(v.guidanceEligibility!.position.frames, 1);
+        expect(
+            jsonEncode(v.diagnostics(
+                includeGuidanceEvidence: true)['guidanceEvidence']),
+            savedEvidence);
       }
     }
     v.dispose();

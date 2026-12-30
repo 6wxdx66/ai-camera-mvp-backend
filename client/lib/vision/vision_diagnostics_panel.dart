@@ -51,13 +51,15 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
     super.dispose();
   }
 
-  Map<String, Object?> _snapshot() => widget.controller.diagnostics()
-    ..['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio}
-    ..['overlay'] = widget.overlayDiagnostics();
+  Map<String, Object?> _snapshot({bool includeGuidanceEvidence = false}) =>
+      widget.controller
+          .diagnostics(includeGuidanceEvidence: includeGuidanceEvidence)
+        ..['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio}
+        ..['overlay'] = widget.overlayDiagnostics();
 
   Future<void> _saveDocument() async {
     if (_documents.saving) return;
-    final pending = _documents.save(_snapshot());
+    final pending = _documents.save(_snapshot(includeGuidanceEvidence: true));
     setState(() {});
     final outcome = await pending;
     if (!mounted) return;
@@ -235,6 +237,7 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                           PoseValidityState.fullBodyCandidate => '全身候选',
                         };
                         final trace = v.timeline;
+                        final evidence = trace?.guidanceEvidence.export();
                         final eligibility = v.guidanceEligibility;
                         final admission = v.guidanceAdmission;
                         final values = [
@@ -246,6 +249,8 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                             '全身 ${_eligibilityText(eligibility.fullBody)}',
                             '资格重置 ${eligibility.lastReset.name}',
                             '假设准入 · 位置 ${admission.position.reason.name} · 全身 ${admission.fullBody.reason.name} · 正式关闭',
+                            if (evidence != null)
+                              '证据保留 ${evidence['retained']} · 覆盖 ${evidence['overwritten']}',
                           ],
                           '模型 $model · 首次推理 ${v.firstInferenceSucceeded ? '成功' : '等待'}',
                           '$status${v.lastStatus == VisionResultStatus.skipped && v.result != null ? ' · 最新帧跳过' : ''}',

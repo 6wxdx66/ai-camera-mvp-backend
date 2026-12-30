@@ -40,6 +40,16 @@ void main() {
       'buildStage': 'W05.5-B2-R1',
       'timeline': timeline,
       'sessionId': 'raw-session',
+      'guidanceEvidence': <String, Object?>{
+        'records': [
+          {
+            'id': 1,
+            'frames': [
+              {'frameId': 17}
+            ]
+          }
+        ],
+      },
     };
     final original = jsonDecode(jsonEncode(timeline));
     final exporter = VisionDiagnosticExporter(
@@ -48,6 +58,7 @@ void main() {
     expect(exporter.saving, true);
     event['label'] = 'subsequent pose';
     timeline['overwritten'] = 20;
+    (snapshot['guidanceEvidence'] as Map)['records'] = [];
     expect(await exporter.save(snapshot), VisionDocumentOutcome.busy);
     selected.complete();
     expect(await ongoing, VisionDocumentOutcome.saved);
@@ -55,6 +66,9 @@ void main() {
     expect(stored.length, greaterThan(50000));
     final copy = jsonDecode(stored) as Map;
     expect(copy['timeline'], original);
+    expect(
+        copy['guidanceEvidence']['records'].single['frames'].single['frameId'],
+        17);
     expect(copy['document']['kind'], 'completeRetainedTimeline');
     expect(copy.containsKey('sessionId'), false);
     expect(exporter.saving, false);

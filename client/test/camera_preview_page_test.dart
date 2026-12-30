@@ -378,6 +378,7 @@ void main() {
     expect(json['poseValidity']['state'], 'insufficientEvidence');
     expect(json['timeline']['events'], isNotEmpty);
     expect(json['timeline']['summaryOnly'], isNull);
+    expect(json['guidanceEvidence'], isNot(contains('records')));
     expect(json['timeline']['version'], 2);
     expect(json['timeline']['round'], 1);
     expect(json['currentResult']['subjects'].first['boxSource'], 'poseDerived');
@@ -418,6 +419,8 @@ void main() {
     final summaryJson = jsonDecode(copied!) as Map;
     expect(summaryJson['timeline']['summaryOnly'], true);
     expect(summaryJson['timeline'], isNot(contains('events')));
+    expect(
+        summaryJson['guidanceEvidence'], fullBeforeSummary['guidanceEvidence']);
     expect(summaryJson['poseValidity'], fullBeforeSummary['poseValidity']);
     expect(summaryJson['currentResult'], fullBeforeSummary['currentResult']);
     const document = MethodChannel('guangji/debug_vision_document');
@@ -434,6 +437,7 @@ void main() {
     await tester.pump();
     expect(exported?['document']['kind'], 'completeRetainedTimeline');
     expect(exported?['timeline']['events'], isNotEmpty);
+    expect(exported?['guidanceEvidence']['records'], isA<List>());
     expect(
         exported?['guidanceEligibility']['fullBody']['state'], 'unavailable');
     await tester.scrollUntilVisible(find.text('全关').hitTestable(), -40);
