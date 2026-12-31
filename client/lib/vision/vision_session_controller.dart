@@ -41,6 +41,9 @@ class VisionSessionController extends ChangeNotifier {
   final Duration resultLifetime;
   final VisionTimeline? timeline;
   final GuidanceEligibilityTracker? _guidance;
+  // Only active after a geometric veto. The original tracker remains the W05
+  // baseline, so its already-confirmed chain cannot supply clean recovery.
+  GuidanceEligibilityTracker? _guidanceRecovery;
   (
     int,
     GuidanceState,
@@ -66,7 +69,8 @@ class VisionSessionController extends ChangeNotifier {
       GuidanceAdmission.evaluate(
           eligibility: eligibility,
           currentFrame: _result,
-          evidence: _poseValidityAt(now));
+          evidence: _poseValidityAt(now),
+          recovery: _guidanceRecovery?.snapshot(now));
 
   void recordGuidanceEligibility() => _recordGuidanceEligibility(_result);
 
@@ -506,15 +510,21 @@ class VisionSessionController extends ChangeNotifier {
       final now = _elapsed();
       if (now >= deadline) {
         tracker.invalidate(GuidanceReason.expired);
+        _guidanceRecovery = null;
       } else {
-        tracker.observe(
-            frame: event,
-            sessionId: _sessionId!,
-            geometryId: _geometry!.geometryId,
-            validity: _poseValidityAt(now),
-            receipt: received,
-            now: now,
-            deadline: deadline);
+        final validity = _poseValidityAt(now);
+        void observe(GuidanceEligibilityTracker target) => target.observe(
+              frame: event,
+              sessionId: _sessionId!,
+              geometryId: _geometry!.geometryId,
+              validity: validity,
+              receipt: received,
+              now: now,
+              deadline: deadline,
+            );
+        observe(tracker);
+        _observeGuidanceRecovery(
+            event, validity, tracker.snapshot(now), now, observe);
       }
       recordGuidanceEligibility();
       _observeGuidanceEvidence(now,
@@ -538,6 +548,33 @@ class VisionSessionController extends ChangeNotifier {
     });
   }
 
+  void _observeGuidanceRecovery(
+      VisionResultEvent event,
+      PoseValidity validity,
+      GuidanceEligibility candidate,
+      Duration now,
+      void Function(GuidanceEligibilityTracker) observe) {
+    if (candidate.position.frames == 0) {
+      _guidanceRecovery = null;
+      return;
+    }
+    if (!identical(candidate.evidenceFrame, event)) return;
+    if (GuidanceAdmission.blocksGeometry(validity.guidanceGeometry)) {
+      (_guidanceRecovery ??= GuidanceEligibilityTracker())
+          .invalidate(GuidanceReason.inconsistentPose);
+      return;
+    }
+    final recovery = _guidanceRecovery;
+    if (recovery == null) return;
+    observe(recovery);
+    final clean = recovery.snapshot(now);
+    if (clean.position.state == GuidanceState.confirmed &&
+        (clean.fullBody.state == GuidanceState.confirmed ||
+            candidate.fullBody.frames == 0)) {
+      _guidanceRecovery = null;
+    }
+  }
+
   void _clearResult(
       {VisionResultPhase phase = VisionResultPhase.waiting,
       String? reason,
@@ -547,6 +584,7 @@ class VisionSessionController extends ChangeNotifier {
       bool replacingResult = false}) {
     final clearedFrame = _result;
     if (!replacingResult) {
+      _guidanceRecovery = null;
       _guidance?.invalidate(guidanceReason ??
           switch (reason) {
             'timer' || 'expiredEmptyResult' => GuidanceReason.expired,

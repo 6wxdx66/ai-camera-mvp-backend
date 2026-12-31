@@ -59,7 +59,7 @@ class PoseValidityRules {
 class PoseValidity {
   PoseValidity._(
       this.state, Set<PoseValidityReason> reasons, this.visiblePoints,
-      [this.torsoAnchor])
+      [this.torsoAnchor, this.guidanceGeometry])
       : reasons = Set.unmodifiable(reasons);
 
   final PoseValidityState state;
@@ -68,6 +68,7 @@ class PoseValidity {
   // Upright crop coordinates in units of its short side. Used only for
   // comparing eligible raw observations within the same preview geometry.
   final ({double x, double y, double scale})? torsoAnchor;
+  final GuidanceGeometryEvidence? guidanceGeometry;
 
   bool get canGuidePosition =>
       state == PoseValidityState.upperBodyUsable ||
@@ -80,6 +81,28 @@ class PoseValidity {
         'visiblePoints': visiblePoints,
         'canGuidePosition': canGuidePosition,
         'canAssessFullBody': canAssessFullBody,
+        if (guidanceGeometry case final geometry?)
+          'guidanceGeometry': geometry.toJson(),
+      };
+}
+
+/// Measured from the same usable RAW points as the pose verdict, in the
+/// unmirrored upright analysis crop.
+class GuidanceGeometryEvidence {
+  const GuidanceGeometryEvidence({
+    required this.torsoTiltDegrees,
+    required this.shoulderSideMarginFraction,
+    required this.spanToCropShortSide,
+  });
+
+  final double torsoTiltDegrees,
+      shoulderSideMarginFraction,
+      spanToCropShortSide;
+
+  Map<String, double> toJson() => {
+        'torsoTiltDegrees': torsoTiltDegrees,
+        'shoulderSideMarginFraction': shoulderSideMarginFraction,
+        'spanToCropShortSide': spanToCropShortSide,
       };
 }
 
@@ -218,8 +241,9 @@ class PoseValidityEvaluator {
       }
     }
     PoseValidity verdict(PoseValidityState state,
-            [({double x, double y, double scale})? anchor]) =>
-        PoseValidity._(state, reasons, points.length, anchor);
+            [({double x, double y, double scale})? anchor,
+            GuidanceGeometryEvidence? guidanceGeometry]) =>
+        PoseValidity._(state, reasons, points.length, anchor, guidanceGeometry);
     if (coreNearEdge) reasons.add(PoseValidityReason.coreNearPreviewEdge);
     if (points.isEmpty) {
       reasons.add(PoseValidityReason.limitedLocalEvidence);
@@ -304,6 +328,26 @@ class PoseValidityEvaluator {
     final anchor =
         (x: center.dx, y: center.dy, scale: torso / upright.shortestSide);
 
+    GuidanceGeometryEvidence? guidanceGeometry;
+    final leftShoulder = points['leftShoulder'];
+    final rightShoulder = points['rightShoulder'];
+    final leftHip = points['leftHip'];
+    final rightHip = points['rightHip'];
+    if (leftShoulder != null &&
+        rightShoulder != null &&
+        leftHip != null &&
+        rightHip != null) {
+      final shoulder = (leftShoulder + rightShoulder) / 2;
+      final axis = (leftHip + rightHip) / 2 - shoulder;
+      guidanceGeometry = GuidanceGeometryEvidence(
+        torsoTiltDegrees:
+            math.atan2(axis.dx.abs(), axis.dy.abs()) * 180 / math.pi,
+        shoulderSideMarginFraction:
+            math.min(shoulder.dx, upright.width - shoulder.dx) / upright.width,
+        spanToCropShortSide: span / upright.shortestSide,
+      );
+    }
+
     final faceVisible = _face.any(points.containsKey);
     bool hasLeg(String side) =>
         points.containsKey('${side}Hip') &&
@@ -322,9 +366,10 @@ class PoseValidityEvaluator {
     // Foreshortening in folded legs cannot reliably establish a
     // full-body outline. They can still have usable upper-body evidence.
     if (coreVisible && !cropUncertain && !compressedLegs) {
-      return verdict(PoseValidityState.fullBodyCandidate, anchor);
+      return verdict(
+          PoseValidityState.fullBodyCandidate, anchor, guidanceGeometry);
     }
     if (!coreVisible) reasons.add(PoseValidityReason.incompleteBodyLandmarks);
-    return verdict(PoseValidityState.upperBodyUsable, anchor);
+    return verdict(PoseValidityState.upperBodyUsable, anchor, guidanceGeometry);
   }
 }
