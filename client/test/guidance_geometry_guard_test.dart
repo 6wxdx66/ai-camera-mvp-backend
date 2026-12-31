@@ -40,7 +40,7 @@ Map<String, (double, double)> _placed(
 }
 
 class _Camera {
-  _Camera() {
+  _Camera({this.mirrored = true, this.landscape = false}) {
     trace = VisionTimeline(elapsed: () => elapsed);
     controller =
         VisionSessionController(timeline: trace, elapsed: () => elapsed);
@@ -48,6 +48,7 @@ class _Camera {
   }
 
   Duration elapsed = Duration.zero;
+  final bool mirrored, landscape;
   late final VisionTimeline trace;
   late final VisionSessionController controller;
   int seq = 0;
@@ -60,16 +61,19 @@ class _Camera {
         as List;
     controller.dispatch(
         {...fixture[0] as Map, 'sessionId': session, 'eventSeq': ++seq});
+    final (w, h) = landscape ? (640, 480) : (480, 640);
     controller.dispatch({
       ...fixture[1] as Map,
       'sessionId': session,
       'eventSeq': ++seq,
       'analysisSizePx': [640, 480],
       'analysisCropPx': [0, 0, 640, 480],
-      'rotationDegrees': 90,
-      'previewSizePx': [480, 640],
-      'contentRectPx': [0, 0, 480, 640],
-      'toPreviewPx': [-480, 0, 480, 0, 640, 0, 0, 0, 1]
+      'rotationDegrees': landscape ? 0 : 90,
+      'previewSizePx': [w, h],
+      'contentRectPx': [0, 0, w, h],
+      'previewMirrored': mirrored,
+      'lens': mirrored ? 'front' : 'back',
+      'toPreviewPx': [mirrored ? -w : w, 0, mirrored ? w : 0, 0, h, 0, 0, 0, 1]
     });
     controller.confirmSession(session);
   }
@@ -197,7 +201,7 @@ void main() {
       final snapshot = v.diagnostics(includeGuidanceEvidence: true);
       final records = (snapshot['guidanceEvidence'] as Map)['records'] as List;
       final admission = records.last['admission'];
-      expect(admission['ruleVersion'], 'W06.0-2');
+      expect(admission['ruleVersion'], 'W06.0-3');
       expect(admission['fullBody']['reason'], 'compactTiltedSidePose');
       expect(admission['geometry']['torsoTiltDegrees'], closeTo(40, .01));
       camera.frame({}, 580);
@@ -249,5 +253,133 @@ void main() {
     expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
     expect(v.guidanceAdmission.positionEnabled, isFalse);
     v.dispose();
+  });
+
+  const inwardFace = {
+    'nose': (.52, .40),
+    'leftEye': (.49, .37),
+    'rightEye': (.53, .37),
+  };
+  final local = {..._standing, ...inwardFace};
+  testWidgets('face consensus vetoes full body without interrupting position',
+      (tester) async {
+    for (final camera in [
+      _Camera(),
+      _Camera(mirrored: false),
+      _Camera(landscape: true, mirrored: false),
+    ]) {
+      final v = camera.controller;
+      for (final t in [0, 160, 320]) {
+        camera.frame(_standing, t);
+      }
+      expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
+      for (final t in [480, 640]) {
+        camera.frame(local, t);
+        expect(v.guidanceEligibility!.fullBody.state, GuidanceState.confirmed);
+        expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
+        expect(v.guidanceAdmission.fullBody.reason,
+            GuidanceAdmissionReason.faceInTorsoBand);
+      }
+      camera.frame(_standing, 800);
+      expect(v.guidanceAdmission.fullBody.reason,
+          GuidanceAdmissionReason.awaitingCleanConfirmation);
+      camera.frame(local, 960);
+      for (final t in [1120, 1260, 1400]) {
+        camera.frame(_standing, t);
+        expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
+        expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+      }
+      camera.frame(_standing, 1540);
+      expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
+      final data = v.diagnostics(includeGuidanceEvidence: true);
+      final encoded = jsonEncode(data);
+      expect(encoded, contains('faceInTorsoBand'));
+      expect(encoded, contains('awaitingCleanConfirmation'));
+      expect(encoded, contains('faceProjections'));
+      expect(encoded, contains('hipToAnkleSignedVertical'));
+      expect(v.guidanceAdmission.fullBodyEnabled, isFalse);
+      v.dispose();
+    }
+  });
+
+  testWidgets('bilateral inversion vetoes both and allows separate recovery',
+      (tester) async {
+    final camera = _Camera();
+    final v = camera.controller;
+    final inverted = _placed(tilt: 125, scale: .49);
+    for (final t in [0, 160, 320]) {
+      camera.frame(inverted, t);
+    }
+    expect(v.guidanceEligibility!.position.state, GuidanceState.confirmed);
+    expect(v.guidanceEligibility!.fullBody.state, GuidanceState.confirmed);
+    expect(v.guidanceAdmission.position.reason,
+        GuidanceAdmissionReason.invertedTorsoAndLegs);
+    expect(v.guidanceAdmission.fullBody.reason,
+        GuidanceAdmissionReason.invertedTorsoAndLegs);
+    camera.frame(local, 480);
+    camera.frame(local, 620);
+    expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
+    camera.frame(local, 760);
+    expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
+    expect(v.guidanceEligibility!.fullBody.state, GuidanceState.pending);
+    camera.frame(local, 800);
+    expect(v.guidanceAdmission.fullBody.reason,
+        GuidanceAdmissionReason.faceInTorsoBand);
+    for (final t in [900, 1040, 1180]) {
+      camera.frame(_standing, t);
+      expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
+      expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
+    }
+    camera.frame(_standing, 1320);
+    expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
+    camera.frame(inverted, 1480);
+    camera.frame({}, 1640);
+    expect(v.guidanceEligibility!.position.reason, GuidanceReason.noSubject);
+    v.stop(reason: 'lensSwitch');
+    camera.session = 'new-scope';
+    camera.bind();
+    for (final t in [1800, 1960, 2120]) {
+      camera.frame(_standing, t);
+    }
+    expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
+    v.dispose();
+  });
+
+  testWidgets('low head, bent torso and missing points keep their W05 support',
+      (tester) async {
+    final leaning = _placed(tilt: 50, scale: .69);
+    final shoulder = (
+      (leaning['leftShoulder']!.$1 + leaning['rightShoulder']!.$1) / 2,
+      (leaning['leftShoulder']!.$2 + leaning['rightShoulder']!.$2) / 2,
+    );
+    final hip = (
+      (leaning['leftHip']!.$1 + leaning['rightHip']!.$1) / 2,
+      (leaning['leftHip']!.$2 + leaning['rightHip']!.$2) / 2,
+    );
+    final cases = [
+      {
+        ..._standing,
+        'nose': (.50, .34),
+        'leftEye': (.48, .313),
+        'rightEye': (.52, .313)
+      },
+      {
+        ...leaning,
+        for (final name in ['nose', 'leftEye', 'rightEye'])
+          name: ((shoulder.$1 + hip.$1) / 2, (shoulder.$2 + hip.$2) / 2)
+      },
+      Map.of(_standing)..remove('nose'),
+      Map.of(_standing)..remove('rightHip'),
+    ];
+    for (final (index, pose) in cases.indexed) {
+      final camera = _Camera();
+      for (final t in [0, 160, 320]) {
+        camera.frame(pose, t);
+      }
+      expect(camera.controller.guidanceAdmission.wouldAdmitPosition, isTrue);
+      expect(
+          camera.controller.guidanceAdmission.wouldAdmitFullBody, index != 2);
+      camera.controller.dispose();
+    }
   });
 }

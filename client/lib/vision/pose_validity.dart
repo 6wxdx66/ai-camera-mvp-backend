@@ -89,20 +89,44 @@ class PoseValidity {
 /// Measured from the same usable RAW points as the pose verdict, in the
 /// unmirrored upright analysis crop.
 class GuidanceGeometryEvidence {
-  const GuidanceGeometryEvidence({
+  GuidanceGeometryEvidence({
     required this.torsoTiltDegrees,
     required this.shoulderSideMarginFraction,
     required this.spanToCropShortSide,
-  });
+    required this.torsoSignedVertical,
+    required this.leftTorsoSignedVertical,
+    required this.rightTorsoSignedVertical,
+    required this.hipToAnkleSignedVertical,
+    required this.torsoHalfWidthRatio,
+    required Map<String, ({double along, double lateral})> faceProjections,
+  }) : faceProjections = Map.unmodifiable(faceProjections);
 
   final double torsoTiltDegrees,
       shoulderSideMarginFraction,
       spanToCropShortSide;
+  final double? torsoSignedVertical,
+      leftTorsoSignedVertical,
+      rightTorsoSignedVertical,
+      hipToAnkleSignedVertical,
+      torsoHalfWidthRatio;
+  final Map<String, ({double along, double lateral})> faceProjections;
 
-  Map<String, double> toJson() => {
+  Map<String, Object?> toJson() => {
         'torsoTiltDegrees': torsoTiltDegrees,
         'shoulderSideMarginFraction': shoulderSideMarginFraction,
         'spanToCropShortSide': spanToCropShortSide,
+        'torsoSignedVertical': torsoSignedVertical,
+        'leftTorsoSignedVertical': leftTorsoSignedVertical,
+        'rightTorsoSignedVertical': rightTorsoSignedVertical,
+        'hipToAnkleSignedVertical': hipToAnkleSignedVertical,
+        'torsoHalfWidthRatio': torsoHalfWidthRatio,
+        'faceProjections': {
+          for (final entry in faceProjections.entries)
+            entry.key: {
+              'along': entry.value.along,
+              'lateral': entry.value.lateral
+            },
+        },
       };
 }
 
@@ -338,13 +362,44 @@ class PoseValidityEvaluator {
         leftHip != null &&
         rightHip != null) {
       final shoulder = (leftShoulder + rightShoulder) / 2;
-      final axis = (leftHip + rightHip) / 2 - shoulder;
+      final hip = (leftHip + rightHip) / 2;
+      final axis = hip - shoulder;
+      final axisSquared = axis.distanceSquared;
+      final leftAnkle = points['leftAnkle'];
+      final rightAnkle = points['rightAnkle'];
+      double? signedVertical(Offset vector) =>
+          vector.distanceSquared == 0 ? null : vector.dy / vector.distance;
+      ({double along, double lateral}) project(Offset point) {
+        final offset = point - shoulder;
+        return (
+          along: (offset.dx * axis.dx + offset.dy * axis.dy) / axisSquared,
+          lateral:
+              (offset.dx * axis.dy - offset.dy * axis.dx).abs() / axisSquared,
+        );
+      }
+
       guidanceGeometry = GuidanceGeometryEvidence(
         torsoTiltDegrees:
             math.atan2(axis.dx.abs(), axis.dy.abs()) * 180 / math.pi,
         shoulderSideMarginFraction:
             math.min(shoulder.dx, upright.width - shoulder.dx) / upright.width,
         spanToCropShortSide: span / upright.shortestSide,
+        torsoSignedVertical: signedVertical(axis),
+        leftTorsoSignedVertical: signedVertical(leftHip - leftShoulder),
+        rightTorsoSignedVertical: signedVertical(rightHip - rightShoulder),
+        hipToAnkleSignedVertical: leftAnkle == null || rightAnkle == null
+            ? null
+            : signedVertical((leftAnkle + rightAnkle) / 2 - hip),
+        torsoHalfWidthRatio: axisSquared == 0
+            ? null
+            : math.max((leftShoulder - rightShoulder).distance,
+                    (leftHip - rightHip).distance) /
+                (2 * axis.distance),
+        faceProjections: {
+          if (axisSquared > 0)
+            for (final name in _face)
+              if (points[name] case final point?) name: project(point),
+        },
       );
     }
 

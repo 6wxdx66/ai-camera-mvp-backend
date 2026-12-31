@@ -102,6 +102,7 @@ class GuidanceEligibilityTracker {
     required Duration receipt,
     required Duration now,
     required Duration deadline,
+    bool allowFullBodyEvidence = true,
   }) {
     if (frame.header.sessionId != sessionId ||
         frame.geometryId != geometryId ||
@@ -169,10 +170,12 @@ class GuidanceEligibilityTracker {
     _evidenceFrame = frame;
     _anchor = current;
     _position.add(native, receipt);
-    if (validity.canAssessFullBody) {
+    if (validity.canAssessFullBody && allowFullBodyEvidence) {
       _fullBody.add(native, receipt);
     } else {
-      _fullBody.reset(GuidanceReason.partialBody);
+      _fullBody.reset(allowFullBodyEvidence
+          ? GuidanceReason.partialBody
+          : GuidanceReason.inconsistentPose);
     }
   }
 

@@ -9,6 +9,8 @@ enum GuidanceAdmissionReason {
   rawEvidenceMismatch,
   rawEvidenceInsufficient,
   compactTiltedSidePose,
+  invertedTorsoAndLegs,
+  faceInTorsoBand,
   awaitingCleanConfirmation,
   supported,
 }
@@ -27,21 +29,27 @@ class GuidanceAdmission {
     required VisionResultEvent? currentFrame,
     required PoseValidity evidence,
     GuidanceEligibility? recovery,
+    bool recoverPosition = true,
   }) {
     final geometry = evidence.guidanceGeometry;
-    final blocked = blocksGeometry(geometry);
+    final veto = geometryVeto(geometry);
     return GuidanceAdmission._(
-      _decide(eligibility, eligibility?.position, currentFrame,
-          evidence.canGuidePosition, blocked, recovery?.position),
+      _decide(
+          eligibility,
+          eligibility?.position,
+          currentFrame,
+          evidence.canGuidePosition,
+          veto.position,
+          recoverPosition ? recovery?.position : null),
       _decide(eligibility, eligibility?.fullBody, currentFrame,
-          evidence.canAssessFullBody, blocked, recovery?.fullBody),
+          evidence.canAssessFullBody, veto.fullBody, recovery?.fullBody),
       geometry,
     );
   }
 
   const GuidanceAdmission._(this.position, this.fullBody, this.geometry);
 
-  static const ruleVersion = 'W06.0-2';
+  static const ruleVersion = 'W06.0-3';
   static const formalEnabled = false;
 
   static bool blocksGeometry(GuidanceGeometryEvidence? geometry) =>
@@ -49,6 +57,41 @@ class GuidanceAdmission {
       geometry.torsoTiltDegrees >= 35 &&
       geometry.shoulderSideMarginFraction <= .15 &&
       geometry.spanToCropShortSide <= .33;
+
+  static ({
+    GuidanceAdmissionReason? position,
+    GuidanceAdmissionReason? fullBody,
+  }) geometryVeto(GuidanceGeometryEvidence? geometry) {
+    if (blocksGeometry(geometry)) {
+      const reason = GuidanceAdmissionReason.compactTiltedSidePose;
+      return (position: reason, fullBody: reason);
+    }
+    if (geometry == null) return (position: null, fullBody: null);
+    bool rises(double? component, double magnitude) =>
+        component != null && component <= -magnitude;
+    if (rises(geometry.torsoSignedVertical, .45) &&
+        rises(geometry.leftTorsoSignedVertical, .30) &&
+        rises(geometry.rightTorsoSignedVertical, .30) &&
+        rises(geometry.hipToAnkleSignedVertical, .45)) {
+      const reason = GuidanceAdmissionReason.invertedTorsoAndLegs;
+      return (position: reason, fullBody: reason);
+    }
+    final vertical = geometry.torsoSignedVertical;
+    final width = geometry.torsoHalfWidthRatio;
+    if (vertical != null && vertical >= .8 && width != null) {
+      final inBand = geometry.faceProjections.values.where((point) =>
+          point.along >= .04 &&
+          point.along <= .85 &&
+          point.lateral <= width + .10);
+      if (inBand.length >= 3) {
+        return (
+          position: null,
+          fullBody: GuidanceAdmissionReason.faceInTorsoBand
+        );
+      }
+    }
+    return (position: null, fullBody: null);
+  }
 
   final GuidanceAdmissionDecision position, fullBody;
   final GuidanceGeometryEvidence? geometry;
@@ -65,7 +108,7 @@ class GuidanceAdmission {
     GuidanceCapability? candidate,
     VisionResultEvent? currentFrame,
     bool supportsCapability,
-    bool blocked,
+    GuidanceAdmissionReason? veto,
     GuidanceCapability? recovery,
   ) {
     final previous = switch (candidate?.state) {
@@ -83,9 +126,9 @@ class GuidanceAdmission {
       GuidanceState.confirmed => GuidanceAdmissionReason.supported,
     };
     final wouldAdmit = previous == GuidanceAdmissionReason.supported;
-    final reason = switch ((wouldAdmit, blocked, recovery?.state)) {
-      (true, true, _) => GuidanceAdmissionReason.compactTiltedSidePose,
-      (true, false, GuidanceState.pending || GuidanceState.unavailable) =>
+    final reason = switch ((wouldAdmit, veto, recovery?.state)) {
+      (true, final reason?, _) => reason,
+      (true, null, GuidanceState.pending || GuidanceState.unavailable) =>
         GuidanceAdmissionReason.awaitingCleanConfirmation,
       _ => previous,
     };
