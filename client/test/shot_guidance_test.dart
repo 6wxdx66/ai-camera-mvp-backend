@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_app/camera/shot_action_result.dart';
+import 'package:photo_app/camera/shot_distance_decision.dart';
 import 'package:photo_app/camera/shot_guidance.dart';
 import 'package:photo_app/camera/shot_guidance_mapper.dart';
 
@@ -74,6 +75,58 @@ void main() {
 
   Widget resultHost(ShotActionResult? result, {bool enabled = true}) =>
       _host(guidance: toShotGuidance(result), enabled: enabled);
+
+  // Synthetic interval for the decision-to-widget path, not a product setting.
+  final target = ShotDistanceTarget(minimumRatio: 0.50, maximumRatio: 0.75);
+  Widget distanceHost(double? ratio,
+          {ShotDistanceEvidence evidence = ShotDistanceEvidence.available}) =>
+      resultHost(decideShotDistance(
+          evidence: evidence, target: target, heightRatio: ratio));
+
+  testWidgets('distance decisions show, withdraw and restore the correct copy',
+      (tester) async {
+    final closer = find.text('靠近一点');
+    final farther = find.text('退后一点');
+    await tester.pumpWidget(distanceHost(0.35));
+    expect(closer, findsOneWidget);
+    expect(find.text('人物在画面中偏小'), findsOneWidget);
+    expect(farther, findsNothing);
+
+    await tester.pumpWidget(distanceHost(0.60));
+    expect(closer, findsNothing);
+    expect(find.text('人物在画面中偏小'), findsNothing);
+    expect(close, findsNothing);
+
+    await tester.pumpWidget(distanceHost(0.85));
+    expect(farther, findsOneWidget);
+    expect(find.text('人物在画面中占比偏大'), findsOneWidget);
+
+    for (final evidence in [
+      ShotDistanceEvidence.insufficient,
+      ShotDistanceEvidence.unavailable,
+    ]) {
+      await tester.pumpWidget(distanceHost(0.85, evidence: evidence));
+      expect(farther, findsNothing);
+      expect(find.text('人物在画面中占比偏大'), findsNothing);
+      expect(close, findsNothing);
+      await tester.pumpWidget(distanceHost(0.85));
+      expect(farther, findsOneWidget);
+      expect(close.hitTestable(), findsOneWidget);
+    }
+  });
+
+  testWidgets('dismissal lasts through subsequent distance decisions',
+      (tester) async {
+    await tester.pumpWidget(distanceHost(0.35));
+    await tester.tap(close.hitTestable());
+    await tester.pump();
+    for (final ratio in [0.35, 0.85, 0.60, 0.30]) {
+      await tester.pumpWidget(distanceHost(ratio));
+      expect(find.text('靠近一点'), findsNothing);
+      expect(find.text('退后一点'), findsNothing);
+      expect(close, findsNothing);
+    }
+  });
 
   testWidgets('mapped decisions keep or reset the explanation by action',
       (tester) async {

@@ -900,3 +900,11 @@ B 可核对原生时间、转正 crop 和真实 `inFrameLikelihood` 的同帧关
 测试宿主使用合成决策贯通转换和组件。正式相机继续无默认提示，`GuidanceAdmission.formalEnabled` 固定为 false。真实规则、阈值和未来 B 侧输出的适配留待确认，P1 仍待真机回归。本轮未改视觉准入或原生协议，未生成 APK。
 
 静态分析无问题，转换逻辑 4/4，组件及衔接 15/15，串行全量 250/250。相机回归首轮 25/26，复现已登记的滤镜导出模拟 `disk full` 间歇失败，相同命令复跑 26/26。
+
+## W06.1 第三阶段 A · 可配置的全身人像距离决策
+
+`decideShotDistance` 接收上游证据状态、可缺省的人体高度占有效取景高度的归一化比值，以及调用方显式提供的 `ShotDistanceTarget`。不可用优先返回 `unavailable`。证据不足、比值缺失、非有限或超出 `(0, 1]` 时返回 `insufficientEvidence`。有效比值低于下限时建议靠近，高于上限时建议退后，两个边界及区间内返回 `distanceSatisfied`。区间须满足有限的 `0 < minimumRatio < maximumRatio <= 1`，无效配置在构造时抛出 `ArgumentError`。
+
+合成测试使用的 `[0.50, 0.75]` 仅用于分支和边界验证。完整展示链路复用 `ShotActionResult`、`toShotGuidance` 和 `ShotGuidanceOverlay`。真实高度的测量端点、有效取景分母及证据可靠性待 B 核查，正式目标区间和稳定策略仍待确认。正式相机入口与准入保持原样，正式引导关闭，P1 待真机回归。
+
+静态分析无问题，距离决策 7/7、动作转换 4/4、组件及衔接 17/17、相机回归 26/26、串行全量 259/259。本轮未复现滤镜导出模拟 `disk full`，未生成 APK。
