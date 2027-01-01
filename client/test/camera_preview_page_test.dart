@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/camera/camera_preview_page.dart';
+import 'package:photo_app/camera/shot_guidance.dart';
 import 'package:photo_app/main.dart';
 import 'package:photo_app/works/work_store.dart';
 import 'package:photo_app/camera/filter_controller.dart';
@@ -236,6 +237,10 @@ void main() {
       await tester.pump();
     }
     expect(paint, findsNothing);
+    final guidance = find.byType(ShotGuidanceOverlay);
+    expect(tester.widget<ShotGuidanceOverlay>(guidance).guidance, isNull);
+    expect(tester.widget<ShotGuidanceOverlay>(guidance).enabled, isFalse);
+    expect(find.byTooltip('关闭拍摄引导'), findsNothing);
     final view = tester.getRect(surface);
     expect(view.left, greaterThan(0));
     final w = (view.width * tester.view.devicePixelRatio).round();
@@ -274,6 +279,7 @@ void main() {
     await tester.tapAt(view.center);
     await tester.pump();
     expect(focusCalls, hasLength(1));
+    expect(find.byTooltip('关闭拍摄引导'), findsNothing);
     await send(visionEvent(5, 'test-1', 4, frame: 8));
     expect(scene()!.subjects, hasLength(1));
     await send(visionEvent(2, 'test-1', 5, frame: 7));

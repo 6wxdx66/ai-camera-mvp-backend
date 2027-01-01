@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../native/camera_bridge.dart';
+import '../vision/guidance_admission.dart';
 import '../vision/vision_calibration.dart';
 import '../vision/vision_calibration_page.dart';
 import '../vision/vision_diagnostics_panel.dart';
@@ -22,6 +23,7 @@ import 'camera_controls.dart';
 import 'capture_request.dart';
 import 'filter_controller.dart';
 import 'filter_panel.dart';
+import 'shot_guidance.dart';
 
 /// Android 原生 CameraX 取景页。
 ///
@@ -33,11 +35,13 @@ class CameraPreviewPage extends StatefulWidget {
       this.returnPhoto = true,
       this.analysisBuilder,
       this.filterController,
-      this.workStore});
+      this.workStore,
+      this.shotGuidance});
   final FilterController? filterController;
   final WorkStore? workStore;
   final bool returnPhoto;
   final WidgetBuilder? analysisBuilder;
+  final ShotGuidance? shotGuidance;
 
   @override
   State<CameraPreviewPage> createState() => _CameraPreviewPageState();
@@ -917,7 +921,29 @@ class _CameraPreviewPageState extends State<CameraPreviewPage>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: SafeArea(child: _buildBody()),
+      body: SafeArea(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _buildBody(),
+            ShotGuidanceOverlay(
+              guidance: widget.shotGuidance,
+              enabled: GuidanceAdmission.formalEnabled,
+              visible: _permissionGranted &&
+                  !_inAnalysis &&
+                  !_background &&
+                  _controlsEnabled &&
+                  !_visionOpen &&
+                  !_visionCalibrationOpen &&
+                  !_filtersOpen &&
+                  _expandedControl == null &&
+                  !_filterFallback &&
+                  !_filters.showingOriginal &&
+                  _waitMessage == null,
+            ),
+          ],
+        ),
+      ),
     );
   }
 
