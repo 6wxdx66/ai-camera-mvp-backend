@@ -1,6 +1,7 @@
 import 'dart:collection';
 
 import 'guidance_evidence_recorder.dart';
+import 'vision_distance_recorder.dart';
 import 'vision_event.dart';
 
 /// Page-local Debug telemetry. All timeline times use the same Dart stopwatch.
@@ -23,6 +24,7 @@ class VisionTimeline {
   final Duration Function() _elapsed;
   final int capacity, criticalCapacity;
   final guidanceEvidence = GuidanceEvidenceRecorder();
+  final distanceMeasurements = VisionDistanceRecorder();
   int? get sessionAlias => _session == 0 ? null : _session;
   late Duration _origin;
   final _events = Queue<Map<String, Object?>>();
@@ -53,6 +55,7 @@ class VisionTimeline {
 
   void reset() {
     guidanceEvidence.resetRound();
+    distanceMeasurements.resetRound();
     _origin = _elapsed();
     _round++;
     _events.clear();

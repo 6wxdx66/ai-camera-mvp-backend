@@ -51,15 +51,16 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
     super.dispose();
   }
 
-  Map<String, Object?> _snapshot({bool includeGuidanceEvidence = false}) =>
-      widget.controller
-          .diagnostics(includeGuidanceEvidence: includeGuidanceEvidence)
+  Map<String, Object?> _snapshot({bool completeFile = false}) =>
+      widget.controller.diagnostics(
+          includeGuidanceEvidence: completeFile,
+          includeDistanceHistory: completeFile)
         ..['camera'] = {'lens': widget.lens, 'aspectRatio': widget.aspectRatio}
         ..['overlay'] = widget.overlayDiagnostics();
 
   Future<void> _saveDocument() async {
     if (_documents.saving) return;
-    final pending = _documents.save(_snapshot(includeGuidanceEvidence: true));
+    final pending = _documents.save(_snapshot(completeFile: true));
     setState(() {});
     final outcome = await pending;
     if (!mounted) return;
@@ -245,6 +246,13 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                                 '${debug.issues.isEmpty ? '' : ' 异常'}';
                         final eligibility = v.guidanceEligibility;
                         final admission = v.guidanceAdmission;
+                        final distance = v.currentDistanceMeasurement;
+                        final measurement = distance?.measurement;
+                        String percent(double? ratio) => ratio == null
+                            ? '—'
+                            : '${(ratio * 100).toStringAsFixed(1)}%';
+                        String proxy(double? ratio, String? reason) =>
+                            '${percent(ratio)}${reason == null ? '' : ' ($reason)'}';
                         final values = [
                           if (trace != null)
                             '第${trace.round}轮 · ${trace.mode.toUpperCase()} · T+${(trace.nowMs / 1000).toStringAsFixed(1)}s',
@@ -256,6 +264,17 @@ class _VisionDiagnosticsPanelState extends State<VisionDiagnosticsPanel> {
                             '假设准入 · 位置 ${admission.position.reason.name} · 全身 ${admission.fullBody.reason.name} · 正式关闭',
                             if (evidence != null)
                               '证据 ${evidence['retained']} · 覆盖 ${evidence['overwritten']} · 原生点 $nativePoints',
+                          ],
+                          if (trace != null) ...[
+                            '距离测量（仅诊断）',
+                            'A 全点跨度 ${proxy(measurement?.a.ratio, measurement?.a.reason)}',
+                            'B 脸踝极值 ${proxy(measurement?.b.ratio, measurement?.b.reason)}',
+                            'C 脸踝稳健值 ${proxy(measurement?.c.ratio, measurement?.c.reason)}',
+                            if (measurement != null)
+                              '面部 ${measurement.faceCount}/5 · 踝 左${measurement.leftAnkleY == null ? '缺失' : '有效'}'
+                                  ' / 右${measurement.rightAnkleY == null ? '缺失' : '有效'}',
+                            '全身假设准入 ${admission.wouldAdmitFullBody ? '允许' : '拒绝'}'
+                                ' · ${admission.fullBody.reason.name} · 正式引导关闭',
                           ],
                           '模型 $model · 首次推理 ${v.firstInferenceSucceeded ? '成功' : '等待'}',
                           '$status${v.lastStatus == VisionResultStatus.skipped && v.result != null ? ' · 最新帧跳过' : ''}',

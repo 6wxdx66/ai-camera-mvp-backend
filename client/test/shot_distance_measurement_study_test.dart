@@ -97,37 +97,62 @@ HeightStudy _measure(
   List<String>? qualityFlags,
 }) {
   final g = geometry ?? _geometry();
-  return studyHeight(
-    raw: VisionResultEvent(
-      _header,
-      geometryId: geometryId,
-      frameId: 1,
-      frameReceivedAtMs: 10,
-      completedAtMs: 20,
-      status: VisionResultStatus.ok,
-      subjects: [
-        for (var i = 0; i < subjects; i++)
-          VisionSubject(
-              subjectId: 'fixture-$i',
-              qualityFlags: qualityFlags,
-              keypoints: [
-                for (final entry in landmarks.entries)
-                  VisionKeypoint(
-                    name: entry.key,
-                    valid: !invalid.contains(entry.key),
-                    position: VisionPoint(entry.value.dx, entry.value.dy),
-                    confidence: confidence[entry.key],
-                  ),
-              ]),
-      ],
-    ),
-    geometry: missingGeometry ? null : g,
+  final actualGeometry = missingGeometry ? null : g;
+  final actualLogical = logical ??
+      Size(g.previewSizePx.width / dpr, g.previewSizePx.height / dpr);
+  final raw = VisionResultEvent(
+    _header,
+    geometryId: geometryId,
+    frameId: 1,
+    frameReceivedAtMs: 10,
+    completedAtMs: 20,
+    status: VisionResultStatus.ok,
+    subjects: [
+      for (var i = 0; i < subjects; i++)
+        VisionSubject(
+            subjectId: 'fixture-$i',
+            qualityFlags: qualityFlags,
+            keypoints: [
+              for (final entry in landmarks.entries)
+                VisionKeypoint(
+                  name: entry.key,
+                  valid: !invalid.contains(entry.key),
+                  position: VisionPoint(entry.value.dx, entry.value.dy),
+                  confidence: confidence[entry.key],
+                ),
+            ]),
+    ],
+  );
+  final study = studyHeight(
+    raw: raw,
+    geometry: actualGeometry,
     currentSession: session,
     fresh: fresh,
-    logicalSize: logical ??
-        Size(g.previewSizePx.width / dpr, g.previewSizePx.height / dpr),
+    logicalSize: actualLogical,
     dpr: dpr,
   );
+  final diagnostic = const PoseValidityEvaluator().evaluate(
+      result: raw,
+      geometry: actualGeometry,
+      sessionId: session,
+      fresh: fresh,
+      measureDistance: true);
+  expect(diagnostic.toJson(), study.pose.toJson());
+  if (logical == null) {
+    final measurement = diagnostic.distanceMeasurement;
+    expect(measurement?.faceCount ?? 0, study.faceCount);
+    final actual = [
+      measurement?.a.ratio,
+      measurement?.b.ratio,
+      measurement?.c.ratio
+    ];
+    final expected = _spans(study);
+    for (var i = 0; i < actual.length; i++) {
+      final ratio = expected[i]?.ratio;
+      expect(actual[i], ratio == null ? isNull : closeTo(ratio, 1e-9));
+    }
+  }
+  return study;
 }
 
 Map<String, Offset> _transform(Offset Function(Offset) change) =>

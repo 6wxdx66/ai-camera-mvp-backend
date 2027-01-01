@@ -405,7 +405,9 @@ void main() {
     await tester.pump();
     await tester.tap(copy);
     await tester.pump();
-    final stableOverlay = (jsonDecode(copied!) as Map)['overlay'] as Map;
+    final stableJson = jsonDecode(copied!) as Map;
+    expect(stableJson['distanceMeasurement'], json['distanceMeasurement']);
+    final stableOverlay = stableJson['overlay'] as Map;
     expect(stableOverlay['stability']['mode'], 'stabilized');
     expect(stableOverlay['stability']['frameId'], 3);
     expect(stableOverlay['stability']['pointDeltas']['nose'], [0, 0]);
@@ -422,13 +424,13 @@ void main() {
     await tester.pump();
     expect((jsonDecode(copied!) as Map)['overlay']['stability']['mode'], 'raw');
     final summary = find.text('复制摘要（不含事件明细）');
-    await tester.scrollUntilVisible(summary, 40);
     sendCameraEvent(tester, visionEvent(4, 'live', 4, frame: 4));
     await tester.pump();
+    await tester.scrollUntilVisible(summary.hitTestable(), 40);
     await tester.tap(copy);
     await tester.pump();
     final fullBeforeSummary = jsonDecode(copied!) as Map;
-    await tester.tap(summary);
+    await tester.tap(summary.hitTestable());
     await tester.pump();
     final summaryJson = jsonDecode(copied!) as Map;
     expect(summaryJson['timeline']['summaryOnly'], true);
@@ -438,6 +440,9 @@ void main() {
         summaryJson['guidanceEvidence'], fullBeforeSummary['guidanceEvidence']);
     expect(summaryJson['poseValidity'], fullBeforeSummary['poseValidity']);
     expect(summaryJson['currentResult'], fullBeforeSummary['currentResult']);
+    expect(summaryJson['distanceMeasurement'],
+        fullBeforeSummary['distanceMeasurement']);
+    expect(summaryJson['distanceMeasurement'], isNot(contains('records')));
     const document = MethodChannel('guangji/debug_vision_document');
     addTearDown(() => messenger.setMockMethodCallHandler(document, null));
     Map? exported;
@@ -448,11 +453,16 @@ void main() {
     });
     final export = find.text('导出AI诊断文件');
     await tester.ensureVisible(export);
+    await tester.pump();
     await tester.tap(export.hitTestable());
     await tester.pump();
     expect(exported?['document']['kind'], 'completeRetainedTimeline');
     expect(exported?['timeline']['events'], isNotEmpty);
     expect(exported?['guidanceEvidence']['records'], isA<List>());
+    final distance = exported!['distanceMeasurement'] as Map;
+    expect(distance['records'], isNotEmpty);
+    expect(distance['records'].last['frameId'], 4);
+    expect(distance['records'].last['formalEnabled'], isFalse);
     expect(
         exported?['guidanceEligibility']['fullBody']['state'], 'unavailable');
     await tester.scrollUntilVisible(find.text('全关').hitTestable(), -40);

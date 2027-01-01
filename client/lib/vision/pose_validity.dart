@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'vision_coordinate_mapper.dart';
+import 'vision_distance_measurement.dart';
 import 'vision_event.dart';
 
 enum PoseValidityState {
@@ -59,7 +60,7 @@ class PoseValidityRules {
 class PoseValidity {
   PoseValidity._(
       this.state, Set<PoseValidityReason> reasons, this.visiblePoints,
-      [this.torsoAnchor, this.guidanceGeometry])
+      [this.torsoAnchor, this.guidanceGeometry, this.distanceMeasurement])
       : reasons = Set.unmodifiable(reasons);
 
   final PoseValidityState state;
@@ -69,6 +70,7 @@ class PoseValidity {
   // comparing eligible raw observations within the same preview geometry.
   final ({double x, double y, double scale})? torsoAnchor;
   final GuidanceGeometryEvidence? guidanceGeometry;
+  final VisionDistanceMeasurement? distanceMeasurement;
 
   bool get canGuidePosition =>
       state == PoseValidityState.upperBodyUsable ||
@@ -165,6 +167,7 @@ class PoseValidityEvaluator {
     required VisionGeometryEvent? geometry,
     required String? sessionId,
     required bool fresh,
+    bool measureDistance = false,
   }) {
     PoseValidity unavailable(PoseValidityReason reason) =>
         PoseValidity._(PoseValidityState.insufficientEvidence, {reason}, null);
@@ -221,6 +224,7 @@ class PoseValidityEvaluator {
       reasons.add(PoseValidityReason.cropReported);
     }
     final points = <String, Offset>{};
+    final projectedY = measureDistance ? <String, double>{} : null;
     var coreNearEdge = false;
     final margin = mapper.visible.shortestSide * rules.previewEdgeFraction;
     for (final key in subject.keypoints) {
@@ -257,6 +261,7 @@ class PoseValidityEvaluator {
       }
       points[key.name] =
           Offset(position.x * upright.width, position.y * upright.height);
+      projectedY?[key.name] = projected.dy;
       if ((_face.contains(key.name) ||
               _torso.contains(key.name) ||
               key.name.endsWith('Ankle')) &&
@@ -267,7 +272,16 @@ class PoseValidityEvaluator {
     PoseValidity verdict(PoseValidityState state,
             [({double x, double y, double scale})? anchor,
             GuidanceGeometryEvidence? guidanceGeometry]) =>
-        PoseValidity._(state, reasons, points.length, anchor, guidanceGeometry);
+        PoseValidity._(
+            state,
+            reasons,
+            points.length,
+            anchor,
+            guidanceGeometry,
+            projectedY == null
+                ? null
+                : VisionDistanceMeasurement.fromProjection(
+                    mapper.visible, projectedY));
     if (coreNearEdge) reasons.add(PoseValidityReason.coreNearPreviewEdge);
     if (points.isEmpty) {
       reasons.add(PoseValidityReason.limitedLocalEvidence);

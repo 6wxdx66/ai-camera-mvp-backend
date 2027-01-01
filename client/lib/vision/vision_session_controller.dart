@@ -6,11 +6,14 @@ import 'package:flutter/foundation.dart';
 import 'guidance_admission.dart';
 import 'guidance_eligibility.dart';
 import 'pose_validity.dart';
+import 'vision_distance_recorder.dart';
 import 'vision_event.dart';
 import 'vision_event_parser.dart';
 import 'vision_timeline.dart';
 
 enum VisionResultPhase { waiting, noPerson, person, partial, failed, expired }
+
+typedef _DistanceReceipt = ({int round, int tMs});
 
 enum _VisionCount {
   malformed,
@@ -125,7 +128,7 @@ class VisionSessionController extends ChangeNotifier {
   }
 
   final Duration Function() _elapsed;
-  final _pending = Queue<(VisionEvent, Duration)>();
+  final _pending = Queue<(VisionEvent, Duration, _DistanceReceipt?)>();
   final _samples = Queue<(Duration, double)>();
   final _nativeAges = Queue<int>();
   Map<String, Object?>? _latestPerformance;
@@ -161,6 +164,14 @@ class VisionSessionController extends ChangeNotifier {
   VisionGeometryEvent? get geometry => _geometry;
   VisionResultEvent? get result => _result;
 
+  VisionDistanceRecord? get currentDistanceMeasurement {
+    final current = timeline?.distanceMeasurements.current;
+    final deadline = _resultDeadline;
+    return current != null && deadline != null && _elapsed() < deadline
+        ? current
+        : null;
+  }
+
   /// Current raw evidence for callers implementing guidance. An elapsed
   /// deadline invalidates evidence even before the UI expiry callback runs.
   PoseValidity get poseValidity => _poseValidityAt(_elapsed());
@@ -175,7 +186,8 @@ class VisionSessionController extends ChangeNotifier {
         result: _result,
         geometry: _geometry,
         sessionId: _sessionId,
-        fresh: fresh);
+        fresh: fresh,
+        measureDistance: timeline != null);
   }
 
   void recordPoseValidity() {
@@ -246,8 +258,8 @@ class VisionSessionController extends ChangeNotifier {
     _binding = false;
     final events = _pending.toList();
     _pending.clear();
-    for (final (event, received) in events) {
-      _accept(event, received);
+    for (final (event, received, distanceReceipt) in events) {
+      _accept(event, received, distanceReceipt);
     }
     notifyListeners();
   }
@@ -336,12 +348,16 @@ class VisionSessionController extends ChangeNotifier {
         _count(_VisionCount.malformed, current: _claimsCurrentSession(message));
       case VisionParsed(:final event):
         final received = _elapsed();
+        final trace = timeline;
+        final distanceReceipt = trace != null && event is VisionResultEvent
+            ? (round: trace.round, tMs: trace.nowMs)
+            : null;
         if (_binding) {
-          _pending.addLast((event, received));
+          _pending.addLast((event, received, distanceReceipt));
           if (_pending.length > 64) _pending.removeFirst();
           return true;
         }
-        _accept(event, received);
+        _accept(event, received, distanceReceipt);
     }
     notifyListeners();
     return true;
@@ -369,7 +385,8 @@ class VisionSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _accept(VisionEvent event, Duration received) {
+  void _accept(
+      VisionEvent event, Duration received, _DistanceReceipt? distanceReceipt) {
     if (event.header.sessionId != _sessionId) {
       _reject('oldSession', event);
       _count(_VisionCount.staleOrOutOfOrder, current: false);
@@ -427,12 +444,13 @@ class VisionSessionController extends ChangeNotifier {
           _count(_VisionCount.staleOrOutOfOrder);
           return;
         }
-        _acceptResult(event, received);
+        _acceptResult(event, received, distanceReceipt);
     }
     _lastSequence = event.header.eventSeq;
   }
 
-  void _acceptResult(VisionResultEvent event, Duration received) {
+  void _acceptResult(VisionResultEvent event, Duration received,
+      _DistanceReceipt? distanceReceipt) {
     final status = event.status;
     if (status == VisionResultStatus.skipped) {
       _reject('skipped', event);
@@ -534,6 +552,7 @@ class VisionSessionController extends ChangeNotifier {
       recordGuidanceEligibility();
       _observeGuidanceEvidence(now,
           frame: now < deadline ? event : null,
+          distanceReceipt: distanceReceipt,
           source: now < deadline ? 'newFrame' : 'expiredFrame');
     }
     _lastStatus = status;
@@ -623,6 +642,7 @@ class VisionSessionController extends ChangeNotifier {
     _expiry?.cancel();
     _expiry = null;
     _result = null;
+    timeline?.distanceMeasurements.clearCurrent();
     _resultDeadline = null;
     _validityKey = null;
     _validity = null;
@@ -648,27 +668,52 @@ class VisionSessionController extends ChangeNotifier {
 
   void _observeGuidanceEvidence(Duration now,
       {VisionResultEvent? frame,
+      _DistanceReceipt? distanceReceipt,
       int? clearedGeometryId,
       String source = 'newFrame',
       String? reason}) {
     final trace = timeline;
     if (trace == null) return;
     final eligibility = _guidance!.snapshot(now);
+    final admission = _admissionAt(eligibility, now);
+    final validity = _poseValidityAt(now);
     trace.guidanceEvidence.observe(
         round: trace.round,
         sessionAlias: trace.sessionAlias,
         tMs: trace.nowMs,
         eligibility: eligibility,
-        admission: _admissionAt(eligibility, now),
-        validity: _poseValidityAt(now),
+        admission: admission,
+        validity: validity,
         geometry: _geometry,
         frame: frame,
         clearedGeometryId: clearedGeometryId,
         source: source,
         reason: reason);
+    final geometry = _geometry;
+    final sessionAlias = trace.sessionAlias;
+    if (distanceReceipt != null &&
+        distanceReceipt.round == trace.round &&
+        frame != null &&
+        geometry != null &&
+        sessionAlias != null) {
+      trace.distanceMeasurements.add(VisionDistanceRecord(
+          round: trace.round,
+          tMs: distanceReceipt.tMs,
+          sessionAlias: sessionAlias,
+          frame: frame,
+          geometry: geometry,
+          zoom: trace.zoom,
+          pose: validity,
+          eligibility: eligibility,
+          admission: admission));
+    }
   }
 
-  Map<String, Object?> diagnostics({bool includeGuidanceEvidence = false}) => {
+  Map<String, Object?> diagnostics({
+    bool includeGuidanceEvidence = false,
+    bool includeDistanceHistory = false,
+  }) =>
+      {
         'diagnosticVersion': 1,
         'buildStage': const String.fromEnvironment('VISION_BUILD_STAGE',
             defaultValue: 'W05.5-C1'),
@@ -680,6 +725,11 @@ class VisionSessionController extends ChangeNotifier {
         if (timeline != null)
           'guidanceEvidence': timeline!.guidanceEvidence
               .export(includeRecords: includeGuidanceEvidence),
+        if (timeline case final trace?)
+          'distanceMeasurement': trace.distanceMeasurements.export(
+              round: trace.round,
+              current: currentDistanceMeasurement,
+              includeRecords: includeDistanceHistory),
         'appVersion': const String.fromEnvironment('APP_VERSION',
             defaultValue: 'unknown'),
         'sessionId': _sessionId,
@@ -719,6 +769,7 @@ class VisionSessionController extends ChangeNotifier {
   @override
   void dispose() {
     timeline?.guidanceEvidence.resetRound();
+    timeline?.distanceMeasurements.resetRound();
     _guidance?.invalidate(GuidanceReason.modelUnavailable);
     _expiry?.cancel();
     super.dispose();

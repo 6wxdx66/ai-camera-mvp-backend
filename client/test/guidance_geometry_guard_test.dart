@@ -198,6 +198,12 @@ void main() {
           GuidanceAdmissionReason.compactTiltedSidePose);
       expect(v.guidanceAdmission.fullBody.previousWouldAdmit, isTrue);
       expect(v.guidanceAdmission.fullBodyEnabled, isFalse);
+      final distance = v.currentDistanceMeasurement!;
+      expect(distance.measurement.c.ratio, isNotNull);
+      expect(distance.candidateState, GuidanceState.confirmed);
+      expect(distance.wouldAdmit, isFalse);
+      expect(distance.admissionReason,
+          GuidanceAdmissionReason.compactTiltedSidePose);
       final snapshot = v.diagnostics(includeGuidanceEvidence: true);
       final records = (snapshot['guidanceEvidence'] as Map)['records'] as List;
       final admission = records.last['admission'];
@@ -224,6 +230,8 @@ void main() {
     expect(v.guidanceEligibility!.position.state, GuidanceState.confirmed);
     expect(v.guidanceAdmission.position.reason,
         GuidanceAdmissionReason.awaitingCleanConfirmation);
+    expect(v.currentDistanceMeasurement!.admissionReason,
+        GuidanceAdmissionReason.awaitingCleanConfirmation);
     camera.frame(suspect, 690);
     expect(v.guidanceAdmission.position.reason,
         GuidanceAdmissionReason.compactTiltedSidePose);
@@ -235,6 +243,7 @@ void main() {
     expect(v.guidanceAdmission.wouldAdmitFullBody, isFalse);
     camera.frame(clean, 1250);
     expect(v.guidanceAdmission.wouldAdmitFullBody, isTrue);
+    expect(v.currentDistanceMeasurement!.wouldAdmit, isTrue);
     camera.frame(
         Map.of(clean)
           ..removeWhere(
@@ -279,6 +288,11 @@ void main() {
         expect(v.guidanceAdmission.wouldAdmitPosition, isTrue);
         expect(v.guidanceAdmission.fullBody.reason,
             GuidanceAdmissionReason.faceInTorsoBand);
+        final distance = v.currentDistanceMeasurement!;
+        expect(distance.measurement.c.ratio, isNotNull);
+        expect(
+            distance.admissionReason, GuidanceAdmissionReason.faceInTorsoBand);
+        expect(distance.wouldAdmit, isFalse);
       }
       camera.frame(_standing, 800);
       expect(v.guidanceAdmission.fullBody.reason,
@@ -316,6 +330,9 @@ void main() {
         GuidanceAdmissionReason.invertedTorsoAndLegs);
     expect(v.guidanceAdmission.fullBody.reason,
         GuidanceAdmissionReason.invertedTorsoAndLegs);
+    expect(v.currentDistanceMeasurement!.admissionReason,
+        GuidanceAdmissionReason.invertedTorsoAndLegs);
+    expect(v.currentDistanceMeasurement!.wouldAdmit, isFalse);
     camera.frame(local, 480);
     camera.frame(local, 620);
     expect(v.guidanceAdmission.wouldAdmitPosition, isFalse);
