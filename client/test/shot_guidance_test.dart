@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:photo_app/camera/shot_action_result.dart';
 import 'package:photo_app/camera/shot_guidance.dart';
+import 'package:photo_app/camera/shot_guidance_mapper.dart';
 
 const _near = ShotGuidance(
   id: 'near',
@@ -69,6 +71,79 @@ Widget _host({
 
 void main() {
   final close = find.byTooltip('关闭拍摄引导');
+
+  Widget resultHost(ShotActionResult? result, {bool enabled = true}) =>
+      _host(guidance: toShotGuidance(result), enabled: enabled);
+
+  testWidgets('mapped decisions keep or reset the explanation by action',
+      (tester) async {
+    const closer = ShotActionResult.moveCloser;
+    const farther = ShotActionResult.moveFarther;
+    final nearReason = find.text('人物在画面中偏小');
+    final nearExplanation = find.text('适当靠近可以突出人物，减少周围杂乱背景。');
+    final farReason = find.text('人物在画面中占比偏大');
+    final farExplanation = find.text('适当退后可以为人物和周围环境留出更多空间。');
+
+    await tester.pumpWidget(resultHost(closer));
+    await tester.tap(nearReason.hitTestable());
+    await tester.pump();
+    expect(nearExplanation, findsOneWidget);
+    await tester.pumpWidget(resultHost(closer));
+    expect(nearExplanation, findsOneWidget);
+
+    await tester.pumpWidget(resultHost(farther));
+    expect(find.text('靠近一点'), findsNothing);
+    expect(nearReason, findsNothing);
+    expect(nearExplanation, findsNothing);
+    expect(find.text('退后一点'), findsOneWidget);
+    expect(farExplanation, findsNothing);
+    await tester.tap(farReason.hitTestable());
+    await tester.pump();
+    expect(farExplanation, findsOneWidget);
+  });
+
+  testWidgets('non-action results withdraw the prompt until evidence returns',
+      (tester) async {
+    for (final result in [
+      ShotActionResult.insufficientEvidence,
+      ShotActionResult.distanceSatisfied,
+      ShotActionResult.unavailable,
+      null,
+    ]) {
+      await tester.pumpWidget(resultHost(ShotActionResult.moveCloser));
+      expect(find.text('靠近一点'), findsOneWidget);
+      await tester.pumpWidget(resultHost(result));
+      expect(close, findsNothing);
+      expect(find.text('靠近一点'), findsNothing);
+      expect(find.text('人物在画面中偏小'), findsNothing);
+    }
+    await tester.pumpWidget(resultHost(ShotActionResult.moveFarther));
+    expect(find.text('退后一点'), findsOneWidget);
+    expect(close.hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('dismissal persists across mapped decisions until re-enabled',
+      (tester) async {
+    await tester.pumpWidget(resultHost(ShotActionResult.moveCloser));
+    await tester.tap(close.hitTestable());
+    await tester.pump();
+    for (final result in [
+      ShotActionResult.moveFarther,
+      ShotActionResult.insufficientEvidence,
+      ShotActionResult.moveCloser,
+    ]) {
+      await tester.pumpWidget(resultHost(result));
+      expect(close, findsNothing);
+      expect(find.text('靠近一点'), findsNothing);
+      expect(find.text('退后一点'), findsNothing);
+    }
+    const restored = ShotActionResult.moveFarther;
+    await tester.pumpWidget(resultHost(restored, enabled: false));
+    expect(close, findsNothing);
+    await tester.pumpWidget(resultHost(restored));
+    expect(find.text('退后一点'), findsOneWidget);
+    expect(close.hitTestable(), findsOneWidget);
+  });
 
   testWidgets(
       'absent, invalid, disabled, and withdrawn steps leave no UI or hit area',
