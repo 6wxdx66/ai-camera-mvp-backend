@@ -25,13 +25,17 @@ Future<void> warm(WidgetTester tester, SavedWork w) async {
             width: 1280, height: 1280, policy: ResizeImagePolicy.fit)
         .resolve(ImageConfiguration.empty);
     final listener = ImageStreamListener((info, sync) {
+      info.dispose();
       if (!ready.isCompleted) ready.complete();
     }, onError: (Object error, StackTrace? stack) {
       if (!ready.isCompleted) ready.completeError(error, stack);
     });
     stream.addListener(listener);
-    await ready.future.timeout(const Duration(seconds: 10));
-    stream.removeListener(listener);
+    try {
+      await ready.future.timeout(const Duration(seconds: 10));
+    } finally {
+      stream.removeListener(listener);
+    }
   });
 }
 
@@ -51,6 +55,9 @@ void main() {
         createThumbnail: (a, b) async => thumb.path);
   });
   tearDown(() async {
+    // The string cache stores Futures, which can retain this test's FakeAsync
+    // microtask queue even after the manifest has finished loading.
+    rootBundle.evict('assets/filters/filters.json');
     await temp.delete(recursive: true);
   });
   Future<SavedWork> photo(String id, {bool recipe = true}) => store.capture(
