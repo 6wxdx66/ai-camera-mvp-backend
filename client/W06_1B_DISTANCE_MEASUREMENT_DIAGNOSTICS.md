@@ -43,3 +43,13 @@ Release 相机不建立 Debug 时间线，因此没有额外投影收集或写�
 - 首轮专项 41/42，后续两种全量的首次执行各 276/277。唯一失败为新增面板内容使旧摘要点击位置滚出可见范围，测试在刷新帧后定位可点击控件并滚动到位后通过，保留原断言。旧脚本和仅补 `ensureVisible` 的两次专项均保留失败日志。
 - 最终分别运行 `flutter test --no-pub --concurrency=2 --reporter expanded` 和 `flutter test --no-pub --concurrency=1 --reporter expanded`，均 277/277。
 - W06.0-E 阶段交付包 SHA-256 仍为 `6349F6F04EFE0E92DA1CB4098C7D96417FFBF3B41317A9D4DF2FDE9FFC6F392E`。电脑验证已满足提交独立 Debug APK 打包审阅的条件，待规划端授权后再构建。本轮没有打包、暂存、提交或推送。
+
+## W06.1 第五阶段 · 独立 Debug APK 交付核验
+
+- 构建基线 `codex/a-w023-calibration` / `69721255d12e12664189b45c459c785116ad9e9f`，起始工作区及暂存区干净。构建前 `flutter analyze --no-pub` 无问题，指定测量、准入、导出和相机五文件专项 42/42。沿用源码验收的全量记录 277/277，本轮未重跑全量。
+- 从 `client` 执行 `flutter build apk --debug --no-pub --dart-define=VISION_BUILD_STAGE=W06.1-B`。默认输出 `build/app/outputs/flutter-apk/app-debug.apk` 保留，为 227,633,046 字节，SHA-256 `3D9057ED0865287993E099A2F360423E89BE910D1A83D28BB016667A5B4FA8E4`。
+- 唯一交付副本为 [w061-b-debug.apk](calibration/builds/w061-b-debug.apk)，**199,924,190 字节（190.6626 MiB）**，SHA-256 `3B1B758A51BEC7FDDA770F2EF392A30E6693AD6EDAD9FB237F47B0BD41103792`。相对 E 减少 **27,688,761 字节（12.164844%）**，差异主要来自压缩条目数据外的 ZIP 开销。两版压缩条目数据总量差为 +71,439 字节。交付副本仍被 Git 忽略。
+- 默认输出证书与 D/E 不同，仅交付副本使用历史 Debug 证书重新对齐、签名。最终证书 SHA-256 `2fc779853744dcfdef9935fa78ceb536dcac057be43d96e32e79a4bbb4e202a1`，与 D/E 一致。`apksigner verify --verbose --print-certs` 验证 v2、v3，`zipalign -c -P 16 4` 通过。默认输出和交付副本的 **542 个非签名 ZIP 条目**按解压后 SHA-256 逐项一致。
+- `aapt dump badging` 核实包名 `com.guangji.photoguide`、Debug、版本 `0.1.0 (1)`、minSdk 24、targetSdk 36、启动 `com.guangji.photoguide.MainActivity` 与 ABI `arm64-v8a`、`armeabi-v7a`、`x86_64`。权限与 E 一致，包括 CAMERA、INTERNET、ACCESS_NETWORK_STATE、WAKE_LOCK、RECEIVE_BOOT_COMPLETED、FOREGROUND_SERVICE、应用动态接收器权限及仅至 SDK 28 的存储读写权限。与 E 比较，两个离线模型、三份 LUT、四个缩略图、滤镜清单、Flutter 资源清单和 16 个原生库逐项同摘要。非签名条目中仅 Debug `kernel_blob.bin` 内容不同。
+- 包内 kernel 找到阶段 `W06.1-B`、规则版本 `W06.0-3`、`distanceMeasurement` 及要求的计数、端点、准入字段，五个既有准入原因和轮次、文件导出、普通及关键时间线标识均在。源码与电脑测试确认正式人体引导关闭、测量版本 1 和容量 300。静态字符串用于存在性检查。真机启动后仍须核对版本、正式开关实际值、导出和测量行为。
+- E 包再次核验为 227,612,951 字节、SHA-256 `6349F6F04EFE0E92DA1CB4098C7D96417FFBF3B41317A9D4DF2FDE9FFC6F392E`。历史包均保留。本包具备覆盖 D/E 的同包名、版本及签名静态条件；覆盖安装、启动、旧作品、手动拍照、运行时导出和 P1 表现待真机验证。本阶段未改生产代码、签名配置或准入规则，未执行 Git 写操作，未对外发送。

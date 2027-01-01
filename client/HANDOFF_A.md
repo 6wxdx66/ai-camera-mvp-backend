@@ -940,3 +940,7 @@ D 盘临时实验确认 `rootBundle` 的 `assets/filters/filters.json` 缓存 Fu
 未接入正式拍摄决策、未新增阈值，`formalEnabled = false`；W06.0-3、原生协议与模型未改。待规划端审阅独立 Debug 包方案后进行真机标定，P1 继续待验。 [诊断报告](W06_1B_DISTANCE_MEASUREMENT_DIAGNOSTICS.md)
 
 静态分析无问题，专项最终 42/42，视觉及引导相关专项 136/136，双并发及串行全量最终均 277/277。首轮专项 41/42、两种全量首轮各 276/277，均为相机脚本的摘要按钮点击位置问题，调整后通过。未生成 APK。
+
+## W06.1 第五阶段 · 独立 Debug APK 交付
+
+基线 `69721255d12e12664189b45c459c785116ad9e9f`，以 `--dart-define=VISION_BUILD_STAGE=W06.1-B` 构建成功，静态分析无问题、指定专项 42/42。唯一交付副本 [w061-b-debug.apk](calibration/builds/w061-b-debug.apk) 为 **199,924,190 字节**，SHA-256 `3B1B758A51BEC7FDDA770F2EF392A30E6693AD6EDAD9FB237F47B0BD41103792`。副本通过与 D/E 同证书的 v2、v3 签名和对齐检查，542 个非签名条目与默认输出逐项一致。E 包摘要如旧，正式人体引导仍关闭，具备安排覆盖安装的静态条件。待规划端审阅后安排真实安装、运行时诊断和标定。未向 B 发送、未执行 Git 写操作。 [交付核验](W06_1B_DISTANCE_MEASUREMENT_DIAGNOSTICS.md)
