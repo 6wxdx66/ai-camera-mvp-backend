@@ -145,51 +145,70 @@ void main() {
       }
     });
   }
-  for (final fails in [false, true]) {
-    test('export reports result and deduplicates taps, fail=$fails', () async {
+  for (final (fails, gated) in [
+    (false, false),
+    (true, false),
+    (false, true),
+    (true, true),
+  ]) {
+    test(
+        'export reports result and deduplicates taps, fail=$fails, gated=$gated',
+        () async {
       final root = await Directory('D:/DevTemp').createTemp('w033-export-');
-      try {
-        final input = File('test/fixtures/capture.jpg').absolute;
-        final out = await input.copy('${root.path}/result.jpg');
-        var calls = 0;
-        final store = WorkStore(() => Future.value(root),
-            renderPhoto: (path, r, id) async => {
-                  'requestId': id,
-                  'path': out.path,
-                  'recipeId': r['id'],
-                  'version': 1,
-                  'strength': r['strength'],
-                  'renderApplied': true
-                },
-            exportPhoto: (id, path) async {
-              calls++;
-              await Future<void>.delayed(Duration.zero);
-              if (fails) throw StateError('disk full');
-              return {'uri': 'content://media/123'};
-            });
-        final work = await store.capture(
-            'export',
-            () async => {
-                  'requestId': 'export',
-                  'path': input.path,
-                  'filterRecipe': {'id': 'film', 'version': 1, 'strength': .37}
-                });
-        final a = store.export(work);
-        final b = store.export(work);
-        if (fails) {
-          await expectLater(a, throwsStateError);
-          await expectLater(b, throwsStateError);
-        } else {
-          await a;
-          await b;
-        }
-        expect(calls, 1);
-        final saved = (await store.load()).single;
-        expect(saved.metadata!['exportStatus'], fails ? 'failed' : 'saved');
-        expect(await File(saved.path).exists(), isTrue);
-      } finally {
-        await root.delete(recursive: true);
-      }
+      addTearDown(() => root.delete(recursive: true));
+      final input = File('test/fixtures/capture.jpg').absolute;
+      final out = await input.copy('${root.path}/result.jpg');
+      var calls = 0;
+      final error = StateError('disk full');
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final store = WorkStore(() => Future.value(root),
+          renderPhoto: (path, r, id) async => {
+                'requestId': id,
+                'path': out.path,
+                'recipeId': r['id'],
+                'version': 1,
+                'strength': r['strength'],
+                'renderApplied': true
+              },
+          exportPhoto: (id, path) async {
+            calls++;
+            if (gated) {
+              if (!started.isCompleted) started.complete();
+              await release.future;
+            }
+            if (fails) throw error;
+            return {'uri': 'content://media/123'};
+          });
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await store.whenIdle();
+      });
+      final work = await store.capture(
+          'export',
+          () async => {
+                'requestId': 'export',
+                'path': input.path,
+                'filterRecipe': {'id': 'film', 'version': 1, 'strength': .37}
+              });
+      final a = store.export(work);
+      final b = store.export(work);
+      // Both export wrappers can fail from the same shared batch before
+      // either assertion finishes, so attach both listeners before awaiting.
+      final both = fails
+          ? Future.wait([
+              expectLater(a, throwsA(same(error))),
+              expectLater(b, throwsA(same(error))),
+            ])
+          : Future.wait([a, b]);
+      await Future.wait([
+        both,
+        if (gated) started.future.then((_) => release.complete()),
+      ], eagerError: true);
+      expect(calls, 1);
+      final saved = (await store.load()).single;
+      expect(saved.metadata!['exportStatus'], fails ? 'failed' : 'saved');
+      expect(await File(saved.path).exists(), isTrue);
     });
   }
 }
