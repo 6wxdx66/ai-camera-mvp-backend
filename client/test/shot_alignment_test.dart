@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_app/camera/shot_alignment.dart';
 import 'package:photo_app/camera/shot_alignment_decision.dart';
+import 'package:photo_app/camera/shot_alignment_tracker.dart';
 import 'package:photo_app/camera/shot_guidance.dart';
 
 const _preview = Rect.fromLTWH(60, 100, 300, 400);
@@ -139,6 +140,115 @@ void main() {
     await tester.pump();
     await render(const Offset(.6, .5));
     expect(previous, ShotAlignmentState.aligned);
+    expect(_paint, findsNothing);
+    expect(_close, findsNothing);
+    expect(find.text('已对齐'), findsNothing);
+  });
+
+  testWidgets('stable observations drive dual-circle feedback and dismissal',
+      (tester) async {
+    // All timings and thresholds here are synthetic test inputs.
+    final tracker = ShotAlignmentTracker(ShotAlignmentStability(
+      thresholds: ShotAlignmentThresholds(enterRatio: .04, exitRatio: .07),
+      requiredObservations: 3,
+      maxObservationGap: const Duration(milliseconds: 350),
+    ));
+    final scope = tracker.beginScope(
+        sessionId: 'test', targetId: 'subject', geometryId: 1);
+    const target = Offset(.5, .5);
+    var frame = 0;
+
+    Future<ShotAlignmentState> render(double dx, {bool evidence = true}) async {
+      final now = Duration(milliseconds: ++frame * 20);
+      final result = tracker.observe(
+        ShotAlignmentObservation(
+          scope: scope,
+          frameId: frame,
+          subject: evidence ? target + Offset(dx, 0) : null,
+          target: target,
+          visiblePreview: _preview,
+          evidenceValid: evidence,
+          receivedAt: now,
+          deadline: now + const Duration(milliseconds: 250),
+        ),
+        now: now,
+      );
+      await tester.pumpWidget(_host(
+        distance: _distance,
+        alignment: ShotAlignment(
+          state: result.state,
+          subject: result.observation?.subject,
+          target: result.observation?.target,
+        ),
+      ));
+      expect(find.text(_distance.action), findsNothing);
+      return result.state;
+    }
+
+    void expectWhite() {
+      expect(find.text('对准目标圆'), findsOneWidget);
+      expect(find.text('让白点进入圆环'), findsOneWidget);
+      expect(find.text('已对齐'), findsNothing);
+      expect(_drawing(tester).aligned, isFalse);
+      expect(_paint, paintsExactlyCountTimes(#drawCircle, 4));
+    }
+
+    void expectGreen() {
+      expect(find.text('已对齐'), findsOneWidget);
+      expect(find.text('人物位置合适'), findsOneWidget);
+      expect(_drawing(tester).arrow, isNull);
+      expect(_paint, paintsExactlyCountTimes(#drawCircle, 2));
+      expect(_paint, paintsExactlyCountTimes(#drawPath, 2));
+      expect(
+          _paint,
+          paints
+            ..circle()
+            ..circle(
+                color: const Color(0xFF81F0BD), style: PaintingStyle.stroke)
+            ..path()
+            ..path(color: const Color(0xFF81F0BD)));
+    }
+
+    for (final dx in [.2, .03, .2, .03, .02]) {
+      expect(await render(dx), ShotAlignmentState.aligning);
+      expectWhite();
+      if (dx == .2) expect(_drawing(tester).arrow, isNotNull);
+    }
+    expect(await render(.03), ShotAlignmentState.aligned);
+    expectGreen();
+    expect(await render(.055), ShotAlignmentState.aligned);
+    expectGreen();
+    expect(await render(.08), ShotAlignmentState.aligning);
+    expectWhite();
+
+    // Reestablish the check so withdrawal is tested from the confirmed state.
+    await render(.03);
+    await render(.02);
+    await render(.03);
+    expectGreen();
+    expect(await render(0, evidence: false), ShotAlignmentState.hidden);
+    expect(_paint, findsNothing);
+    expect(_close, findsNothing);
+    expect(find.text('已对齐'), findsNothing);
+    expect(find.text('对准目标圆'), findsNothing);
+    expect(find.text('人物位置合适'), findsNothing);
+
+    await render(.03);
+    expectWhite();
+    await render(.02);
+    expectWhite();
+    expect(await render(.03), ShotAlignmentState.aligned);
+    expectGreen();
+    await tester.tap(_close.hitTestable());
+    await tester.pump();
+    expect(_paint, findsNothing);
+    expect(_close, findsNothing);
+    expect(find.text('已对齐'), findsNothing);
+
+    await render(.2);
+    await render(.03);
+    await render(.02);
+    expect(await render(.03), ShotAlignmentState.aligned);
     expect(_paint, findsNothing);
     expect(_close, findsNothing);
     expect(find.text('已对齐'), findsNothing);
