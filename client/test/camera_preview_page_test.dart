@@ -239,6 +239,7 @@ void main() {
     expect(paint, findsNothing);
     final guidance = find.byType(ShotGuidanceOverlay);
     expect(tester.widget<ShotGuidanceOverlay>(guidance).guidance, isNull);
+    expect(tester.widget<ShotGuidanceOverlay>(guidance).alignment, isNull);
     expect(tester.widget<ShotGuidanceOverlay>(guidance).enabled, isFalse);
     expect(find.byTooltip('关闭拍摄引导'), findsNothing);
     final view = tester.getRect(surface);

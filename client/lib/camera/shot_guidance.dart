@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'shot_alignment.dart';
+
 /// One display-ready step supplied by the caller.
 @immutable
 class ShotGuidance {
@@ -26,11 +28,19 @@ class ShotGuidanceOverlay extends StatefulWidget {
   const ShotGuidanceOverlay({
     super.key,
     this.guidance,
+    this.alignment,
+    this.visiblePreview,
     this.enabled = false,
     this.visible = true,
   });
 
   final ShotGuidance? guidance;
+
+  /// When supplied, this takes the single guidance slot, including hidden data.
+  final ShotAlignment? alignment;
+
+  /// Visible preview bounds in this overlay's local logical pixels.
+  final Rect? visiblePreview;
   final bool enabled, visible;
 
   @override
@@ -48,7 +58,15 @@ class _ShotGuidanceOverlayState extends State<ShotGuidanceOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final guidance = widget.guidance;
+    final alignment = widget.alignment;
+    final guidance = switch (alignment?.state) {
+      null => widget.guidance,
+      ShotAlignmentState.hidden => null,
+      ShotAlignmentState.aligning => const ShotGuidance(
+          id: 'position.aligning', action: '对准目标圆', reason: '让白点进入圆环'),
+      ShotAlignmentState.aligned => const ShotGuidance(
+          id: 'position.aligned', action: '已对齐', reason: '人物位置合适'),
+    };
     if (_dismissed ||
         !widget.enabled ||
         !widget.visible ||
@@ -60,6 +78,12 @@ class _ShotGuidanceOverlayState extends State<ShotGuidanceOverlay> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = constraints.biggest;
+        final geometry = alignment == null
+            ? null
+            : ShotAlignmentGeometry.resolve(
+                alignment, widget.visiblePreview, size);
+        if (alignment != null && geometry == null)
+          return const SizedBox.shrink();
         final compact = size.width > size.height && size.height <= 360;
         // On short wide screens use the lane between the top buttons and
         // gallery, to the left of zoom/filter/exposure and the shutter.
@@ -69,19 +93,35 @@ class _ShotGuidanceOverlayState extends State<ShotGuidanceOverlay> {
         final slot = insets.deflateSize(size);
         final width = slot.width.clamp(0.0, 300.0).toDouble();
         final verticalPadding = compact || width < 200 ? 0.0 : 10.0;
-        if (!_ShotGuidanceMessage.fits(
-            context, guidance, width, slot.height, verticalPadding)) {
+        final messageHeight = _ShotGuidanceMessage.minimumHeight(
+            context, guidance, width, verticalPadding);
+        if (messageHeight > slot.height) {
           return const SizedBox.shrink();
+        }
+        final left = insets.left + (compact ? 0 : (slot.width - width) / 2);
+        final bottom = insets.top + slot.height;
+        var top = insets.top;
+        if (geometry != null) {
+          final targetBounds = Rect.fromCircle(
+              center: geometry.target, radius: geometry.ringRadius + 4);
+          final banner = Rect.fromLTWH(left, top, width, messageHeight);
+          final belowTarget = targetBounds.bottom + 6;
+          // Move only the banner, and only within its existing control-safe lane.
+          if (banner.overlaps(targetBounds) &&
+              belowTarget + messageHeight <= bottom) {
+            top = belowTarget;
+          }
         }
         return Stack(
           children: [
-            Positioned.fromRect(
-              rect: Rect.fromLTWH(
-                insets.left + (compact ? 0 : (slot.width - width) / 2),
-                insets.top,
-                width,
-                slot.height,
+            if (geometry != null)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(painter: ShotAlignmentPainter(geometry)),
+                ),
               ),
+            Positioned.fromRect(
+              rect: Rect.fromLTWH(left, top, width, bottom - top),
               child: Align(
                 alignment: Alignment.topCenter,
                 child: _ShotGuidanceMessage(
@@ -122,9 +162,9 @@ class _ShotGuidanceMessage extends StatefulWidget {
   static TextStyle _resolve(BuildContext context, TextStyle style) =>
       DefaultTextStyle.of(context).style.merge(style).copyWith(inherit: false);
 
-  static bool fits(BuildContext context, ShotGuidance guidance, double width,
-      double height, double verticalPadding) {
-    if (width < 132 || height < _tapTarget) return false;
+  static double minimumHeight(BuildContext context, ShotGuidance guidance,
+      double width, double verticalPadding) {
+    if (width < 132) return double.infinity;
     double textHeight(String text, TextStyle style, double maxWidth) {
       final painter = TextPainter(
         text: TextSpan(text: text, style: _resolve(context, style)),
@@ -151,7 +191,7 @@ class _ShotGuidanceMessage extends StatefulWidget {
         textHeight(guidance.action, _actionStyle, textWidth) +
             reasonRowHeight +
             2 * verticalPadding;
-    return requiredHeight <= height;
+    return requiredHeight.clamp(_tapTarget, double.infinity);
   }
 
   @override
