@@ -2,6 +2,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photo_app/camera/shot_alignment.dart';
+import 'package:photo_app/camera/shot_alignment_decision.dart';
 import 'package:photo_app/camera/shot_guidance.dart';
 
 const _preview = Rect.fromLTWH(60, 100, 300, 400);
@@ -76,6 +77,73 @@ ShotAlignmentGeometry _drawing(WidgetTester tester) =>
         .geometry;
 
 void main() {
+  testWidgets(
+      'decisions drive the existing overlay without reopening dismissal',
+      (tester) async {
+    // Synthetic candidate thresholds only.
+    final thresholds = ShotAlignmentThresholds(enterRatio: .04, exitRatio: .07);
+    var previous = ShotAlignmentState.hidden;
+    Future<void> render(Offset subject,
+        {Offset target = const Offset(.6, .5),
+        bool evidence = true,
+        bool reset = false}) async {
+      final result = decideShotAlignment(
+          subject: subject,
+          target: target,
+          visiblePreview: _preview,
+          evidenceValid: evidence,
+          previousState: previous,
+          thresholds: thresholds,
+          resetHistory: reset);
+      previous = result.state;
+      await tester.pumpWidget(_host(
+          distance: _distance,
+          alignment: ShotAlignment(
+              state: result.state, subject: subject, target: target)));
+      expect(find.text(_distance.action), findsNothing);
+    }
+
+    void checkAligned() {
+      expect(find.text('已对齐'), findsOneWidget);
+      expect(find.text('人物位置合适'), findsOneWidget);
+      expect(_drawing(tester).arrow, isNull);
+      expect(_paint, paintsExactlyCountTimes(#drawCircle, 2));
+      expect(_paint, paintsExactlyCountTimes(#drawPath, 2));
+    }
+
+    await render(const Offset(.25, .5));
+    expect(find.text('对准目标圆'), findsOneWidget);
+    expect(find.text('让白点进入圆环'), findsOneWidget);
+    expect(_drawing(tester).arrow, isNotNull);
+    expect(_paint, paintsExactlyCountTimes(#drawCircle, 4));
+    await render(const Offset(.57, .5));
+    checkAligned();
+    await render(const Offset(.545, .5));
+    checkAligned();
+    await render(const Offset(.52, .5));
+    expect(find.text('对准目标圆'), findsOneWidget);
+    expect(_paint, paintsExactlyCountTimes(#drawCircle, 4));
+    await render(const Offset(.57, .5));
+    checkAligned();
+    await render(const Offset(.57, .5), evidence: false);
+    expect(_paint, findsNothing);
+    expect(_close, findsNothing);
+    await render(const Offset(.55, .5));
+    expect(find.text('对准目标圆'), findsOneWidget);
+    await render(const Offset(.57, .5));
+    checkAligned();
+    await render(const Offset(.57, .5),
+        target: const Offset(.625, .5), reset: true);
+    expect(find.text('对准目标圆'), findsOneWidget);
+    await tester.tap(_close.hitTestable());
+    await tester.pump();
+    await render(const Offset(.6, .5));
+    expect(previous, ShotAlignmentState.aligned);
+    expect(_paint, findsNothing);
+    expect(_close, findsNothing);
+    expect(find.text('已对齐'), findsNothing);
+  });
+
   test('arrows point in all directions and stop outside the dot and ring', () {
     for (final target in [
       const Offset(.2, .5),

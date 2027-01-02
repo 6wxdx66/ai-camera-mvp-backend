@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-enum ShotAlignmentState { hidden, aligning, aligned }
+import 'shot_alignment_coordinates.dart';
+
+export 'shot_alignment_coordinates.dart' show ShotAlignmentState;
 
 /// Display-ready points in [0, 1] relative to the visible preview.
 /// Origin is top left. X grows right and Y grows down, after rotation/mirror.
@@ -35,31 +37,26 @@ class ShotAlignmentGeometry {
 
   static ShotAlignmentGeometry? resolve(
       ShotAlignment data, Rect? visible, Size size) {
-    bool valid(Offset? p) =>
-        p != null &&
-        p.isFinite &&
-        p.dx >= 0 &&
-        p.dx <= 1 &&
-        p.dy >= 0 &&
-        p.dy <= 1;
+    final subjectPoint = data.subject;
+    final targetPoint = data.target;
     if (data.state == ShotAlignmentState.hidden ||
         !size.isFinite ||
         size.isEmpty ||
         visible == null ||
-        !visible.isFinite ||
-        visible.isEmpty ||
+        !isAlignmentPreview(visible) ||
         visible.left < 0 ||
         visible.top < 0 ||
         visible.right > size.width ||
         visible.bottom > size.height ||
-        !valid(data.subject) ||
-        !valid(data.target)) {
+        subjectPoint == null ||
+        targetPoint == null ||
+        !isAlignmentPoint(subjectPoint) ||
+        !isAlignmentPoint(targetPoint)) {
       return null;
     }
-    Offset project(Offset p) =>
-        visible.topLeft + Offset(p.dx * visible.width, p.dy * visible.height);
-    final subject = project(data.subject!);
-    final target = project(data.target!);
+    final subject =
+        visible.topLeft + scaleAlignmentVector(subjectPoint, visible);
+    final target = visible.topLeft + scaleAlignmentVector(targetPoint, visible);
     // Visual sizes only. The caller owns the alignment state.
     final ring = (visible.shortestSide * .065).clamp(14.0, 36.0).toDouble();
     final dot = ring * .27;
