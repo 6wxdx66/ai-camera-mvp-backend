@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:photo_app/camera/camera_preview_page.dart';
+import 'package:photo_app/camera/pose_reference_overlay.dart';
 import 'package:photo_app/camera/shot_guidance.dart';
 import 'package:photo_app/main.dart';
 import 'package:photo_app/works/work_store.dart';
@@ -241,6 +242,7 @@ void main() {
     expect(tester.widget<ShotGuidanceOverlay>(guidance).guidance, isNull);
     expect(tester.widget<ShotGuidanceOverlay>(guidance).alignment, isNull);
     expect(tester.widget<ShotGuidanceOverlay>(guidance).enabled, isFalse);
+    expect(find.byType(PoseReferenceOverlay), findsNothing);
     expect(find.byTooltip('关闭拍摄引导'), findsNothing);
     final view = tester.getRect(surface);
     expect(view.left, greaterThan(0));
